@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """脚本的回归测试。只用假数据（tests/fixture.py），不碰真实画像。
 
-运行：python3 tests/test_profile.py
+运行：python3 tests/test_rem.py
 每一组测试对应 AGENTS.md 的一条规矩或一次真实测试里发现的问题，改脚本前后都要跑。
 """
 import json
@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-SCRIPT = str(REPO / "profile.py")
+REM = [sys.executable, "-m", "remembrance"]
 
 
 class Base(unittest.TestCase):
@@ -30,9 +30,10 @@ class Base(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_wp(self, *args, host=None, cwd=None, ok=True):
-        env = dict(os.environ, PROFILE_HOME=str(self.home), PROFILE_HOST=host or self.host,
-                   PROFILE_OS="linux", PROFILE_CWD=cwd or self.cwd)
-        r = subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, env=env)
+        env = dict(os.environ, PYTHONPATH=str(REPO), REM_HOME=str(self.home), REM_HOST=host or self.host,
+                   REM_OS="linux", REM_CWD=cwd or self.cwd)
+        env.pop("REM_REMOTE", None)
+        r = subprocess.run([*REM, *args], capture_output=True, text=True, env=env)
         if ok:
             self.assertEqual(r.returncode, 0, r.stderr)
         return r
@@ -82,7 +83,7 @@ class Routing(Base):
         self.assertNotIn("⚠", out)
 
     def test_filtered_out_matches_are_named_not_hidden(self):
-        """第二轮 DSH 测试的发现：没标 ⚠ 不等于画像里没有。"""
+        """第二轮 agent 测试的发现：没标 ⚠ 不等于画像里没有。"""
         out = self.run_wp("recall", "MR").stdout
         self.assertNotIn("### shop-web-mr-screenshots", out)
         self.assertIn("这里只列名字", out)
@@ -110,7 +111,7 @@ class Routing(Base):
         self.assertIn("不要猜", self.run_wp("recall", "VPN").stdout)
 
     def test_caller_environment_is_what_counts(self):
-        """第一轮 DSH 测试的发现：经入口脚本调用时，以调用方的环境为准。"""
+        """第一轮 agent 测试的发现：经入口脚本调用时，以调用方的环境为准。"""
         out = self.run_wp("index", host="devbox", cwd="/srv/shop-web").stdout
         self.assertIn("机器 devbox", out)
         self.assertIn("shop-web-release", out)
@@ -208,7 +209,7 @@ class FastAndExact(Base):
         self.assertIn("用一句话", r.stdout)
 
     def test_related_entries_are_listed_before_a_new_one_is_added(self):
-        """参考 KleinBot：重复是语义上的，脚本只负责把相关的找出来，由写的人判断。"""
+        """参考 另一个项目的经验：重复是语义上的，脚本只负责把相关的找出来，由写的人判断。"""
         args = ["--key", "report-conclusion-first", "--kind", "rule", "--subject", "通用",
                 "--summary", "汇报时先说结论", "--body", "当向我汇报时，我先给结论，再说细节。",
                 "--quote", "汇报先说结论", "--by", "t"]
@@ -320,11 +321,11 @@ class OldEntries(Base):
 
     def setUp(self):
         super().setUp()
-        code = ("import os,sys; sys.path.insert(0, %r); import profile as P; con = P.connect(); "
+        code = ("import os,sys; sys.path.insert(0, %r); from remembrance import cli as P; con = P.connect(); "
                 "P.put(con, dict(key='old-style', kind='rule', subject='通用', summary='汇报要短', "
                 "body='汇报要短，一次不要给太多内容。', why='细节多了抓不住主线'), 'migrate', 'migrated', '迁移', strict=False); "
                 "con.commit(); P.export(con)") % str(REPO)
-        subprocess.run([sys.executable, "-c", code], check=True, env=dict(os.environ, PROFILE_HOME=str(self.home)))
+        subprocess.run([sys.executable, "-c", code], check=True, env=dict(os.environ, REM_HOME=str(self.home)))
 
     def test_old_entry_can_be_reconfirmed(self):
         """真实使用里的发现：给旧条目记再确认，被格式检查挡住了。"""
@@ -353,6 +354,171 @@ class Recovery(Base):
         self.run_wp("retire", "vendor-docs", "--quote", "不用了", "--by", "t")
         self.assertNotIn("vendor-docs", self.run_wp("index", "--all").stdout)
         self.assertEqual(self.history("vendor-docs")[-1]["action"], "retire")
+
+
+class Packaging(Base):
+    """标准化：版本号、数据结构版本、纪律随程序一起发。"""
+
+    def test_version_and_where(self):
+        self.assertRegex(self.run_wp("--version").stdout, r"rem \d+\.\d+\.\d+")
+        self.assertEqual(self.run_wp("where").stdout.strip(), str(self.home))
+
+    def test_rules_ship_with_the_program(self):
+        self.assertIn("唯一的出入口", self.run_wp("rules").stdout)
+
+    def test_data_written_by_a_newer_version_is_left_alone(self):
+        import sqlite3
+        con = sqlite3.connect(str(self.home / "profile.sqlite"))
+        con.execute("UPDATE meta SET value='99' WHERE key='schema_version'")
+        con.commit()
+        con.close()
+        r = self.run_wp("index", ok=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("先升级 rem", r.stderr)
+
+    def test_old_database_without_version_is_upgraded_in_place(self):
+        import sqlite3
+        con = sqlite3.connect(str(self.home / "profile.sqlite"))
+        con.execute("DROP TABLE meta")
+        con.commit()
+        con.close()
+        self.assertIn("devbox-ssh", self.run_wp("index").stdout)
+        con = sqlite3.connect(str(self.home / "profile.sqlite"))
+        self.assertEqual(con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "1")
+        con.close()
+
+
+class Install(Base):
+    """rem setup / uninstall：只动自己写的东西。"""
+
+    def setup_env(self):
+        self.claude = self.home / "claude"
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        return dict(os.environ, PYTHONPATH=str(REPO), REM_HOME=str(self.home / "data"),
+                    REM_CLAUDE_DIR=str(self.claude), REM_BIN_DIR=str(self.bin),
+                    PATH=str(self.bin) + os.pathsep + "/usr/bin:/bin")
+
+    def rem(self, env, *args):
+        r = subprocess.run([*REM, *args], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_setup_then_uninstall_leaves_other_content_alone(self):
+        env = self.setup_env()
+        self.claude.mkdir()
+        (self.claude / "CLAUDE.md").write_text("# 我自己的规矩\n\n别动这一段。\n", encoding="utf-8")
+        self.rem(env, "setup")
+        memo = (self.claude / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertIn("别动这一段。", memo)
+        self.assertIn("<!-- remembrance:begin -->", memo)
+        self.assertIn("`rem index`", memo)                                  # 链接建好后用短命令
+        self.assertTrue((self.bin / "rem").is_symlink())
+        skill = (self.claude / "skills" / "remembrance" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("name: remembrance", skill)
+        self.assertNotIn("{rem}", skill)
+        self.rem(env, "setup")                                              # 再装一次不会重复
+        self.assertEqual((self.claude / "CLAUDE.md").read_text(encoding="utf-8").count("remembrance:begin"), 1)
+        out = self.rem(env, "uninstall")
+        self.assertIn("数据没有动", out)
+        self.assertEqual((self.claude / "CLAUDE.md").read_text(encoding="utf-8").strip(), "# 我自己的规矩\n\n别动这一段。")
+        self.assertFalse((self.claude / "skills" / "remembrance").exists())
+        self.assertFalse((self.bin / "rem").exists())
+
+    def test_print_changes_nothing(self):
+        env = self.setup_env()
+        out = self.rem(env, "setup", "--print")
+        self.assertIn("name: remembrance", out)
+        self.assertFalse(self.claude.exists())
+        self.assertFalse((self.bin / "rem").exists())
+
+    def test_generic_agent_gets_a_snippet(self):
+        out = self.rem(self.setup_env(), "setup", "--agent", "generic", "--print")
+        self.assertIn("rules", out)
+        self.assertIn("index", out)
+
+
+@unittest.skipUnless(__import__("shutil").which("rsync"), "需要 rsync")
+class Remote(Base):
+    """数据在另一台机器上：用一个假的 ssh 把命令在本机的“远端目录”里执行，测转发、副本和暂存。"""
+
+    def setUp(self):
+        super().setUp()                      # self.home 当作“远端”的数据目录
+        self.local = Path(self.tmp.name + "-local")
+        self.local.mkdir()
+        self.shim = self.local / "shim"
+        self.shim.mkdir()
+        self.down = self.local / "down"      # 这个文件存在就假装连不上
+        ssh = self.shim / "ssh"
+        ssh.write_text(f'''#!/bin/sh
+[ -e "{self.down}" ] && exit 255
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o|-p|-l) shift 2 ;;
+    -*) shift ;;
+    *) shift; break ;;
+  esac
+done
+exec sh -c "$*"
+''', encoding="utf-8")
+        ssh.chmod(0o755)
+        launcher = f"{sys.executable} {REPO / 'rem'}"
+        (self.local / "remote").write_text(f"ssh=someone@far\ncommand=REM_HOME={self.home} {launcher}\nhost=laptop\n",
+                                           encoding="utf-8")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.local, ignore_errors=True)
+        super().tearDown()
+
+    def far(self, *args, cwd=None):
+        env = dict(os.environ, PYTHONPATH=str(REPO), REM_HOME=str(self.local),
+                   PATH=str(self.shim) + os.pathsep + os.environ["PATH"])
+        for k in ("REM_HOST", "REM_CWD", "REM_OS", "REM_REMOTE", "REM_LOCAL"):
+            env.pop(k, None)
+        return subprocess.run([*REM, *args], capture_output=True, text=True, env=env, cwd=cwd or str(self.local))
+
+    def test_reads_and_writes_go_to_the_other_machine_with_the_callers_environment(self):
+        out = self.far("index").stdout
+        self.assertIn("机器 laptop", out)                 # 调用方的机器名，不是“远端”的
+        self.assertIn("devbox-ssh", out)
+        r = self.far("flag", "devbox-ssh", "--reason", "存疑", "--by", "t")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.entry("devbox-ssh")["flag"][:1], "t")
+        self.assertFalse((self.local / "profile.sqlite").exists())      # 本机不存数据
+
+    def test_exit_code_comes_back(self):
+        self.assertEqual(self.far("save", "--key", "x", "--kind", "fact", "--subject", "通用", "--summary", "s",
+                                  "--body", "password: hunter2-abcdef-123", "--quote", "q", "--by", "t").returncode, 2)
+
+    def test_offline_reads_use_the_local_copy_and_say_so(self):
+        self.far("index")                                 # 连得上时顺手同步副本
+        self.assertTrue((self.local / "mirror" / "export" / "entries" / "devbox-ssh.json").exists())
+        self.down.write_text("")
+        r = self.far("recall", "--key", "devbox-ssh")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("连不上", r.stdout)
+        self.assertIn("同步的副本", r.stdout)
+        self.assertIn("2202", r.stdout)
+
+    def test_offline_without_a_copy_refuses_to_guess(self):
+        self.down.write_text("")
+        r = self.far("index")
+        self.assertEqual(r.returncode, 255)
+        self.assertIn("不要凭印象办事", r.stderr)
+
+    def test_offline_writes_wait_and_are_replayed_in_order(self):
+        self.far("index")
+        self.down.write_text("")
+        r = self.far("flag", "devbox-ssh", "--reason", "断线时记的", "--by", "t")
+        self.assertIn("还没有生效", r.stdout)
+        self.assertEqual(self.entry("devbox-ssh")["flag"], "")
+        self.assertIn("1 条写入暂存着", self.far("index").stdout)
+        self.down.unlink()
+        out = self.far("index").stdout
+        self.assertIn("补记了断线时暂存的一条", out)
+        self.assertIn("断线时记的", self.entry("devbox-ssh")["flag"])
+        self.assertFalse((self.local / "outbox.jsonl").exists())
 
 
 if __name__ == "__main__":

@@ -1,3 +1,11 @@
+__pycache__/
+*.egg-info/
+build/
+dist/
+.venv/
+# 数据不属于仓库；即使有人把数据目录放进来也不收
 profile.sqlite*
 export/
-__pycache__/
+mirror/
+outbox.jsonl
+remote

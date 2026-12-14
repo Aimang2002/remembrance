@@ -1,9 +1,12 @@
-#!/usr/bin/env python3
-"""办公画像的入口，哪台机器都用它，参数和 profile.py 完全相同。
+"""数据放在另一台机器上时：把命令经 SSH 交给那台机器，并带上调用方的环境。
 
-- 本机有数据：直接运行旁边的 profile.py。
-- 数据在另一台机器：数据目录里放一个 remote 文件，写明去哪找（见 AGENTS.md 第 1.1 节）。
-  这时把本机的机器名、系统、当前目录一并传过去，让那边按“调用方的环境”取用。
+本机的数据目录里放一个 remote 文件，一行一项：
+    ssh=用户@机器
+    port=22            （可选）
+    command=rem        （可选：那台机器上怎么运行 rem，默认就是 rem）
+    host=笔记本        （可选：本机在画像里叫什么，默认取主机名）
+
+连不上时：读命令改读本机的只读副本并说明；写命令暂存在本机，下次连上自动补记。
 """
 import json
 import os
@@ -14,70 +17,70 @@ import sys
 import time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-HOME = Path(os.environ.get("PROFILE_HOME") or Path.home() / ".work-profile")
-CONF = Path(os.environ.get("WP_REMOTE") or HOME / "remote")
-READS = {"index", "recall", "pending", "history", "recent"}
+READS = {"index", "recall", "pending", "history", "recent", "where"}
+MIRROR_MAX_AGE = 600  # 秒
 
 
-def local_env():
-    host = os.environ.get("PROFILE_HOST")
-    f = HOME / "host"
+def config(home):
+    path = Path(os.environ.get("REM_REMOTE") or home / "remote")
+    if not path.exists():
+        return None
+    conf = {"_path": str(path)}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.partition("=")
+        if sep and not key.strip().startswith("#"):
+            conf[key.strip()] = value.strip()
+    if "ssh" not in conf:
+        sys.exit(f"错误：{path} 里没有写 ssh=用户@机器")
+    return conf
+
+
+def caller_env(conf, home):
+    """调用方的环境：那台机器按它来筛选条目，而不是按它自己的。"""
+    host = os.environ.get("REM_HOST") or conf.get("host")
     if not host:
+        f = home / "host"
         host = f.read_text(encoding="utf-8").strip() if f.exists() else socket.gethostname().split(".")[0]
-    env = {"PROFILE_HOST": host,
-           "PROFILE_OS": {"darwin": "mac", "win32": "windows"}.get(sys.platform, "linux"),
-           "PROFILE_CWD": str(Path.cwd())}
+    env = {"REM_LOCAL": "1", "REM_HOST": host,
+           "REM_OS": {"darwin": "mac", "win32": "windows"}.get(sys.platform, "linux"),
+           "REM_CWD": str(Path.cwd())}
     try:
         top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
                              text=True, timeout=5).stdout.strip()
         if top:
-            env["PROFILE_PROJECT"] = Path(top).name
+            env["REM_PROJECT"] = Path(top).name
     except (OSError, subprocess.SubprocessError):
         pass
     return env
 
 
-def main():
-    if not CONF.exists():
-        os.execv(sys.executable, [sys.executable, str(HERE / "profile.py")] + sys.argv[1:])
-    conf = {}
-    for line in CONF.read_text(encoding="utf-8").splitlines():
-        k, sep, v = line.partition("=")
-        if sep and not k.strip().startswith("#"):
-            conf[k.strip()] = v.strip()
-    if "ssh" not in conf:
-        sys.exit(f"错误：{CONF} 里没有写 ssh=用户@机器")
-    env = local_env()
-    if conf.get("host"):
-        env["PROFILE_HOST"] = conf["host"]
-    if conf.get("home"):
-        env["PROFILE_HOME"] = conf["home"]
-    remote = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
-    remote += " python3 " + shlex.quote(conf.get("script", "workspace/work-profile/profile.py"))
-    remote += " " + " ".join(shlex.quote(a) for a in sys.argv[1:])
+def dispatch(argv, conf, home):
+    env = caller_env(conf, home)
     sock = Path.home() / ".ssh" / "cm"
     sock.mkdir(parents=True, exist_ok=True)
     opts = ["-o", "ControlMaster=auto", "-o", f"ControlPath={sock}/%r@%h-%p",
             "-o", "ControlPersist=4h", "-o", "ConnectTimeout=15"]
     if conf.get("port"):
         opts += ["-p", conf["port"]]
-    script = shlex.quote(conf.get("script", "workspace/work-profile/profile.py"))
+    command = conf.get("command", "rem")
 
-    def remote(argv, envs, capture=False):
-        line = " ".join(f"{k}={shlex.quote(v)}" for k, v in envs.items()) + " python3 " + script
-        line += " " + " ".join(shlex.quote(a) for a in argv)
+    def remote(args, envs, capture=True):
+        line = " ".join(f"{k}={shlex.quote(v)}" for k, v in envs.items()) + " " + command
+        line += " " + " ".join(shlex.quote(a) for a in args)
         return subprocess.run(["ssh"] + opts + [conf["ssh"], line], text=True,
                               stdout=subprocess.PIPE if capture else None)
 
-    mirror, outbox = HOME / "mirror", HOME / "outbox.jsonl"
+    mirror, outbox = home / "mirror", home / "outbox.jsonl"
 
     def refresh_mirror(force=False):
         """把那台机器上的文本备份同步一份到本机，只在连不上时拿来读。"""
         stamp = mirror / "synced"
-        if not force and stamp.exists() and time.time() - stamp.stat().st_mtime < 600:
+        if not force and stamp.exists() and time.time() - stamp.stat().st_mtime < MIRROR_MAX_AGE:
             return
-        src = (conf.get("home") or ".work-profile").rstrip("/") + "/export/"
+        where = remote(["where"], env)
+        if where.returncode != 0 or not where.stdout.strip():
+            return
+        src = where.stdout.strip().splitlines()[-1].rstrip("/") + "/export/"
         (mirror / "export").mkdir(parents=True, exist_ok=True)
         r = subprocess.run(["rsync", "-a", "--delete", "-e", "ssh " + " ".join(shlex.quote(o) for o in opts),
                             f"{conf['ssh']}:{src}", str(mirror / "export") + "/"],
@@ -94,33 +97,35 @@ def main():
         items = [json.loads(x) for x in outbox.read_text(encoding="utf-8").splitlines() if x.strip()]
         left = []
         for n, it in enumerate(items):
-            r = remote(it["argv"], it["env"], capture=True)
+            r = remote(it["argv"], it["env"])
             if r.returncode == 255:
-                left += items[n:]
+                left = items[n:]
                 break
+            first = (r.stdout.splitlines() or [""])[0]
             if r.returncode == 0:
-                print(f"（补记了断线时暂存的一条，暂存于 {it['at']}）" + r.stdout.splitlines()[0])
+                print(f"（补记了断线时暂存的一条，暂存于 {it['at']}）{first}")
             else:
-                print(f"⚠ 断线时暂存的一条没能补记（暂存于 {it['at']}），需要你处理后重新运行：\n  wp "
+                print(f"⚠ 断线时暂存的一条没能补记（暂存于 {it['at']}），需要处理后重新运行：\n  rem "
                       + " ".join(shlex.quote(a) for a in it["argv"]) + "\n" + r.stdout)
         if left:
             outbox.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in left), encoding="utf-8")
         else:
             outbox.unlink()
-        return len(left) < len(items) or not items
+        return not left
 
-    argv = sys.argv[1:]
-    reading = bool(argv) and argv[0] in READS
+    reading = next((a for a in argv if not a.startswith("-")), "") in READS
     online = replay()
-    r = remote(argv, env, capture=True) if online else None
+    r = remote(argv, env) if online else None
     if r is not None and r.returncode != 255:
         sys.stdout.write(r.stdout)
+        sys.stdout.flush()
         if r.returncode == 0:
             refresh_mirror(force=not reading)
         sys.exit(r.returncode)
 
     # ---- 连不上 ----
     if not reading:
+        home.mkdir(parents=True, exist_ok=True)
         with outbox.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"argv": argv, "env": env, "at": time.strftime("%Y-%m-%d %H:%M")},
                                ensure_ascii=False) + "\n")
@@ -137,9 +142,7 @@ def main():
           + (f"；另有 {waiting} 条写入暂存着没生效" if waiting else "") + "。照它办事时要告诉用户。\n")
     sys.stdout.flush()
     local = dict(os.environ, **env)
-    local["PROFILE_HOME"] = str(mirror)
-    sys.exit(subprocess.call([sys.executable, str(HERE / "profile.py")] + argv, env=local))
-
-
-if __name__ == "__main__":
-    main()
+    local["REM_HOME"] = str(mirror)
+    package_parent = str(Path(__file__).resolve().parent.parent)
+    local["PYTHONPATH"] = package_parent + os.pathsep + local.get("PYTHONPATH", "")
+    sys.exit(subprocess.call([sys.executable, "-m", "remembrance"] + argv, env=local))

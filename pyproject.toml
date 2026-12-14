@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "remembrance"
+description = "追忆：让不同的 agent 都按同一个人的方式协作的办公画像"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+dynamic = ["version"]
+
+[project.scripts]
+rem = "remembrance.cli:main"
+
+[tool.setuptools]
+packages = ["remembrance"]
+
+[tool.setuptools.package-data]
+remembrance = ["rules.md", "templates/*.md"]
+
+[tool.setuptools.dynamic]
+version = {attr = "remembrance.__version__"}

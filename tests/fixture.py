@@ -88,9 +88,9 @@ ENTRIES = [
 
 
 def build(home):
-    os.environ["PROFILE_HOME"] = str(home)
+    os.environ["REM_HOME"] = str(home)
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    import profile as P
+    from remembrance import cli as P
     con = P.connect()
     for e in ENTRIES:
         # vendor-docs 故意带着一句指令，模拟护栏出现之前混进来的旧数据，所以它不走严格检查

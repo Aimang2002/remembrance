@@ -1,7 +1,6 @@
-#!/usr/bin/env python3
-"""办公画像的唯一出入口。规矩见 AGENTS.md。只用标准库，Python 3.8 以上。
+"""追忆（Remembrance）的命令行：办公画像的唯一出入口。规矩见 AGENTS.md。
 
-本仓库只有通用的部分（脚本、纪律、Skill）。数据在本机的数据目录里，不进 Git。
+只用标准库。数据在本机的数据目录里，不在代码仓库里。
 """
 import argparse
 import json
@@ -15,7 +14,20 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(os.environ.get("PROFILE_HOME") or Path.home() / ".work-profile")
+from . import __version__
+
+SCHEMA_VERSION = 1
+
+
+def data_home():
+    """数据目录：REM_HOME 指定的；否则 ~/.remembrance。改名之前建的 ~/.work-profile 仍然认。"""
+    if os.environ.get("REM_HOME"):
+        return Path(os.environ["REM_HOME"])
+    new, old = Path.home() / ".remembrance", Path.home() / ".work-profile"
+    return old if old.exists() and not new.exists() else new
+
+
+ROOT = data_home()
 DB = ROOT / "profile.sqlite"
 EXPORT = ROOT / "export"
 ENTRY_DIR = EXPORT / "entries"
@@ -40,6 +52,7 @@ CREATE TABLE IF NOT EXISTS history (
   action TEXT NOT NULL, by TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
   before TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS proposals (
   id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, at TEXT NOT NULL,
   by TEXT NOT NULL, reason TEXT NOT NULL, payload TEXT NOT NULL
@@ -88,20 +101,20 @@ def parse_applies(text):
 def context(args):
     """当前环境：在哪台机器、哪个项目、什么系统。
 
-    先后顺序：命令行参数（“我要去操作的那个环境”）> 入口脚本 wp 传来的调用方环境 > 脚本自己判断。
+    先后顺序：命令行参数（“我要去操作的那个环境”）> 另一台机器转来的调用方环境 > 脚本自己判断。
     """
     env = os.environ
-    host = getattr(args, "host", None) or env.get("PROFILE_HOST")
+    host = getattr(args, "host", None) or env.get("REM_HOST")
     if not host:
         f = ROOT / "host"
         host = f.read_text(encoding="utf-8").strip() if f.exists() else socket.gethostname().split(".")[0]
     project = getattr(args, "project", None)
     if project:
         parts = [project]
-    elif env.get("PROFILE_CWD"):
-        parts = [x for x in re.split(r"[\\/]+", env["PROFILE_CWD"]) if x]
-        if env.get("PROFILE_PROJECT"):
-            parts.append(env["PROFILE_PROJECT"])
+    elif env.get("REM_CWD"):
+        parts = [x for x in re.split(r"[\\/]+", env["REM_CWD"]) if x]
+        if env.get("REM_PROJECT"):
+            parts.append(env["REM_PROJECT"])
     else:
         parts = [x for x in Path.cwd().parts if x not in ("/", "")]
         try:
@@ -111,7 +124,7 @@ def context(args):
                 parts.append(Path(top).name)
         except (OSError, subprocess.SubprocessError):
             pass
-    osname = env.get("PROFILE_OS") or {"darwin": "mac", "win32": "windows"}.get(sys.platform, "linux")
+    osname = env.get("REM_OS") or {"darwin": "mac", "win32": "windows"}.get(sys.platform, "linux")
     given = bool(getattr(args, "host", None) or getattr(args, "project", None))
     return {"host": host.lower(), "project": [x.lower() for x in parts], "os": osname,
             "label": "你指定的环境" if given else "当前环境"}
@@ -158,14 +171,27 @@ def problems(e, strict=True):
     return out
 
 
+def init_schema(con):
+    """建表，并把旧结构升到当前版本。库比程序新时停下，不去碰它。"""
+    con.executescript(SCHEMA)
+    row = con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+    have = int(row[0]) if row else 0
+    if have > SCHEMA_VERSION:
+        die(f"数据是用更新的版本写的（结构版本 {have}，本程序只认到 {SCHEMA_VERSION}）。先升级 rem 再用")
+    if have < 1:  # 0 → 1：条目加上“适用环境”
+        if "applies" not in [r[1] for r in con.execute("PRAGMA table_info(entries)")]:
+            con.execute("ALTER TABLE entries ADD COLUMN applies TEXT NOT NULL DEFAULT ''")
+    if have != SCHEMA_VERSION:
+        con.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)", (str(SCHEMA_VERSION),))
+        con.commit()
+
+
 def connect():
     ROOT.mkdir(parents=True, exist_ok=True)
     fresh = not DB.exists()
     con = sqlite3.connect(str(DB), timeout=30)
     con.row_factory = sqlite3.Row
-    con.executescript(SCHEMA)
-    if "applies" not in [r[1] for r in con.execute("PRAGMA table_info(entries)")]:
-        con.execute("ALTER TABLE entries ADD COLUMN applies TEXT NOT NULL DEFAULT ''")
+    init_schema(con)
     if fresh and ENTRY_DIR.exists():
         load_export(con)
         print("提示：库不在，已从备份重建。", file=sys.stderr)
@@ -691,14 +717,23 @@ def cmd_rebuild(args):
             die("库已存在。确认要用备份覆盖它，加 --force")
         DB.rename(DB.with_name(DB.name + ".bak-" + time.strftime("%Y%m%d%H%M%S")))
     con = sqlite3.connect(str(DB))
-    con.executescript(SCHEMA)
+    init_schema(con)
     load_export(con)
     n = con.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
     print(f"已从备份重建，共 {n} 条。旧库（如果有）改名留在原处。")
 
 
-def main():
-    ap = argparse.ArgumentParser(description="办公画像。规矩见 AGENTS.md。")
+def cmd_where(args):
+    print(ROOT)
+
+
+def cmd_rules(args):
+    sys.stdout.write((Path(__file__).resolve().parent / "rules.md").read_text(encoding="utf-8"))
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(prog="rem", description="追忆：办公画像。规矩见 AGENTS.md。")
+    ap.add_argument("--version", action="version", version=f"rem {__version__}（数据结构版本 {SCHEMA_VERSION}）")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("index", help="列出全部摘要（开工先跑）")
@@ -772,14 +807,40 @@ def main():
     p = sub.add_parser("rebuild", help="用文本备份重建库")
     p.add_argument("--force", action="store_true")
 
-    args = ap.parse_args()
-    if args.cmd == "rebuild":
-        return cmd_rebuild(args)
+    sub.add_parser("where", help="数据目录在哪")
+    sub.add_parser("rules", help="打印协作纪律全文（agent 第一次使用前先读）")
+    p = sub.add_parser("setup", help="接入 agent：装好技能说明和指令（见 README）")
+    p.add_argument("--agent", choices=["claude-code", "generic"], default="claude-code")
+    p.add_argument("--print", action="store_true", dest="show", help="只打印要写的内容，不动任何文件")
+    p = sub.add_parser("uninstall", help="撤掉 setup 装的东西；数据不动")
+    p.add_argument("--agent", choices=["claude-code", "generic"], default="claude-code")
+    return ap
+
+
+def run_local(argv):
+    """在本机的数据上执行一条命令。"""
+    args = build_parser().parse_args(argv)
+    if args.cmd in ("rebuild", "where", "rules"):
+        return globals()["cmd_" + args.cmd](args)
     con = connect()
     try:
         globals()["cmd_" + args.cmd](con, args)
     finally:
         con.close()
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    cmd = next((a for a in argv if not a.startswith("-")), None)
+    if cmd in ("setup", "uninstall"):
+        from . import install
+        return install.run(build_parser().parse_args(argv))
+    if cmd not in (None, "rules") and os.environ.get("REM_LOCAL") != "1":
+        from . import remote
+        conf = remote.config(ROOT)
+        if conf is not None:
+            return remote.dispatch(argv, conf, ROOT)
+    return run_local(argv)
 
 
 if __name__ == "__main__":
