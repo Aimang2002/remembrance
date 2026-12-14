@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""办公画像的入口，哪台机器都用它，参数和 profile.py 完全相同。
+
+- 本机有数据：直接运行旁边的 profile.py。
+- 数据在另一台机器：数据目录里放一个 remote 文件，写明去哪找（见 AGENTS.md 第 1.1 节）。
+  这时把本机的机器名、系统、当前目录一并传过去，让那边按“调用方的环境”取用。
+"""
+import json
+import os
+import shlex
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+HOME = Path(os.environ.get("PROFILE_HOME") or Path.home() / ".work-profile")
+CONF = Path(os.environ.get("WP_REMOTE") or HOME / "remote")
+READS = {"index", "recall", "pending", "history", "recent"}
+
+
+def local_env():
+    host = os.environ.get("PROFILE_HOST")
+    f = HOME / "host"
+    if not host:
+        host = f.read_text(encoding="utf-8").strip() if f.exists() else socket.gethostname().split(".")[0]
+    env = {"PROFILE_HOST": host,
+           "PROFILE_OS": {"darwin": "mac", "win32": "windows"}.get(sys.platform, "linux"),
+           "PROFILE_CWD": str(Path.cwd())}
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
+                             text=True, timeout=5).stdout.strip()
+        if top:
+            env["PROFILE_PROJECT"] = Path(top).name
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return env
+
+
+def main():
+    if not CONF.exists():
+        os.execv(sys.executable, [sys.executable, str(HERE / "profile.py")] + sys.argv[1:])
+    conf = {}
+    for line in CONF.read_text(encoding="utf-8").splitlines():
+        k, sep, v = line.partition("=")
+        if sep and not k.strip().startswith("#"):
+            conf[k.strip()] = v.strip()
+    if "ssh" not in conf:
+        sys.exit(f"错误：{CONF} 里没有写 ssh=用户@机器")
+    env = local_env()
+    if conf.get("host"):
+        env["PROFILE_HOST"] = conf["host"]
+    if conf.get("home"):
+        env["PROFILE_HOME"] = conf["home"]
+    remote = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
+    remote += " python3 " + shlex.quote(conf.get("script", "workspace/work-profile/profile.py"))
+    remote += " " + " ".join(shlex.quote(a) for a in sys.argv[1:])
+    sock = Path.home() / ".ssh" / "cm"
+    sock.mkdir(parents=True, exist_ok=True)
+    opts = ["-o", "ControlMaster=auto", "-o", f"ControlPath={sock}/%r@%h-%p",
+            "-o", "ControlPersist=4h", "-o", "ConnectTimeout=15"]
+    if conf.get("port"):
+        opts += ["-p", conf["port"]]
+    script = shlex.quote(conf.get("script", "workspace/work-profile/profile.py"))
+
+    def remote(argv, envs, capture=False):
+        line = " ".join(f"{k}={shlex.quote(v)}" for k, v in envs.items()) + " python3 " + script
+        line += " " + " ".join(shlex.quote(a) for a in argv)
+        return subprocess.run(["ssh"] + opts + [conf["ssh"], line], text=True,
+                              stdout=subprocess.PIPE if capture else None)
+
+    mirror, outbox = HOME / "mirror", HOME / "outbox.jsonl"
+
+    def refresh_mirror(force=False):
+        """把那台机器上的文本备份同步一份到本机，只在连不上时拿来读。"""
+        stamp = mirror / "synced"
+        if not force and stamp.exists() and time.time() - stamp.stat().st_mtime < 600:
+            return
+        src = (conf.get("home") or ".work-profile").rstrip("/") + "/export/"
+        (mirror / "export").mkdir(parents=True, exist_ok=True)
+        r = subprocess.run(["rsync", "-a", "--delete", "-e", "ssh " + " ".join(shlex.quote(o) for o in opts),
+                            f"{conf['ssh']}:{src}", str(mirror / "export") + "/"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if r.returncode == 0:
+            for f in mirror.glob("profile.sqlite*"):
+                f.unlink()
+            stamp.write_text(time.strftime("%Y-%m-%d %H:%M"), encoding="utf-8")
+
+    def replay():
+        """连上之后，把断线期间暂存的写入按顺序补上。返回 False 表示还是连不上。"""
+        if not outbox.exists():
+            return True
+        items = [json.loads(x) for x in outbox.read_text(encoding="utf-8").splitlines() if x.strip()]
+        left = []
+        for n, it in enumerate(items):
+            r = remote(it["argv"], it["env"], capture=True)
+            if r.returncode == 255:
+                left += items[n:]
+                break
+            if r.returncode == 0:
+                print(f"（补记了断线时暂存的一条，暂存于 {it['at']}）" + r.stdout.splitlines()[0])
+            else:
+                print(f"⚠ 断线时暂存的一条没能补记（暂存于 {it['at']}），需要你处理后重新运行：\n  wp "
+                      + " ".join(shlex.quote(a) for a in it["argv"]) + "\n" + r.stdout)
+        if left:
+            outbox.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in left), encoding="utf-8")
+        else:
+            outbox.unlink()
+        return len(left) < len(items) or not items
+
+    argv = sys.argv[1:]
+    reading = bool(argv) and argv[0] in READS
+    online = replay()
+    r = remote(argv, env, capture=True) if online else None
+    if r is not None and r.returncode != 255:
+        sys.stdout.write(r.stdout)
+        if r.returncode == 0:
+            refresh_mirror(force=not reading)
+        sys.exit(r.returncode)
+
+    # ---- 连不上 ----
+    if not reading:
+        with outbox.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"argv": argv, "env": env, "at": time.strftime("%Y-%m-%d %H:%M")},
+                               ensure_ascii=False) + "\n")
+        print("⚠ 连不上存放画像数据的机器，这一条还没有生效。已暂存在本机，下次连上时会自动补记。\n"
+              "→ 把这句话告诉用户。不要改用别的办法写。")
+        sys.exit(0)
+    if not (mirror / "export" / "entries").exists():
+        print("错误：连不上存放画像数据的机器，本机也没有可读的副本。把这句话告诉用户，不要凭印象办事。",
+              file=sys.stderr)
+        sys.exit(255)
+    when = (mirror / "synced").read_text(encoding="utf-8") if (mirror / "synced").exists() else "未知时间"
+    waiting = len(outbox.read_text(encoding="utf-8").splitlines()) if outbox.exists() else 0
+    print(f"⚠ 连不上存放画像数据的机器。下面读的是本机 {when} 同步的副本，之后的改动不在里面"
+          + (f"；另有 {waiting} 条写入暂存着没生效" if waiting else "") + "。照它办事时要告诉用户。\n")
+    sys.stdout.flush()
+    local = dict(os.environ, **env)
+    local["PROFILE_HOME"] = str(mirror)
+    sys.exit(subprocess.call([sys.executable, str(HERE / "profile.py")] + argv, env=local))
+
+
+if __name__ == "__main__":
+    main()
