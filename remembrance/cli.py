@@ -1,4 +1,4 @@
-"""追忆（Remembrance）的命令行：办公画像的唯一出入口。规矩见 AGENTS.md。
+"""追忆（Remembrance）的命令行：办公画像的唯一出入口。规矩用 `rem rules` 看。
 
 只用标准库。数据在本机的数据目录里，不在代码仓库里。
 """
@@ -388,6 +388,14 @@ def cmd_index(con, args):
     pend = con.execute("SELECT COUNT(*) FROM proposals").fetchone()[0]
     fit = [r for r in rows if args.all or not mismatch(dict(r), ctx)]
     flagged = sum(1 for r in fit if r["flag"])
+    if not rows:
+        print("办公画像还是空的。它靠平时积累，不用专门去填：")
+        print("  - 对 agent 说“记一下：……”，或者直接安排它怎么干、纠正它，它会当场记下，并用一句话告诉你记了什么。")
+        print("  - 想把 Claude Code 自带的旧记忆搬过来：rem import claude-code（先预览，不会直接写入）。")
+        print("  - 想确认装得对不对：rem doctor。")
+        if pend:
+            print(f"另有 {pend} 条提议在待审区（rem pending 查看）。")
+        return
     print(f"办公画像：{ctx['label']}适用 {len(fit)} 条，{pend} 条待审（待审的不算数），{flagged} 条被标记 ⚑")
     print(ctx_line(ctx))
     print("下面只展开“通用”和当前项目的条目；其余主体只列键名，用到时 recall <主体> 读整张卡。")
@@ -602,6 +610,12 @@ def cmd_propose(con, args):
                 (args.key, now(), args.by, args.reason,
                  json.dumps(e, ensure_ascii=False, sort_keys=True)))
     finish(con, f"已进待审区：{args.key}。用户批准前它不算数。")
+    if not get(con, args.key):
+        near = related(con, e)
+        if near:
+            print("提醒：已有条目可能在说同一件事（提议照样进了待审区，批准前请对照一下）：")
+            for r in near:
+                print(f"  - {r['key']} 〔{r['subject']}〕 — {r['summary']}")
 
 
 def take_proposal(con, pid):
@@ -656,21 +670,36 @@ def cmd_scope(con, args):
     finish(con, f"已改适用环境：{args.key} → {args.applies or '哪里都适用'}")
 
 
+CHANGES = ("create", "update", "retire", "scope", "unmerge")
+
+
 def undo_last(con, key, by, note):
-    """把一条退回到上一次改动之前的样子。新增的没有“之前”，就停用它。"""
+    """把一条退回到上一次改动之前的样子。连续退回会一步一步退到更早的版本。
+
+    每次改动的“改之前”都记在历史里。末尾连着已经退回过几次，这次就再往前退一个改动；
+    中间只要有过新的改动，就重新从最近一次改动算起。新增的没有“之前”，退回它等于停用。
+    """
     cur = get(con, key)
     if not cur:
         die("没有这一条：" + key)
-    last = con.execute("SELECT * FROM history WHERE key=? AND action IN "
-                       "('create','update','retire','scope','revert','unmerge') ORDER BY id DESC LIMIT 1", (key,)).fetchone()
-    if last and last["before"]:
-        old = json.loads(last["before"])
+    rows = con.execute("SELECT * FROM history WHERE key=? ORDER BY id", (key,)).fetchall()
+    rows = [r for r in rows if r["action"] in CHANGES or r["action"] == "revert"]
+    already = 0
+    while rows and rows[-1]["action"] == "revert":
+        rows.pop()
+        already += 1
+    changes = [r for r in rows if r["action"] in CHANGES]
+    if already >= len(changes):
+        die(f"没有更早的版本了：{key}")
+    target = changes[-(already + 1)]
+    if target["before"]:
+        old = json.loads(target["before"])
         con.execute("INSERT OR REPLACE INTO entries(%s) VALUES(%s)"
                     % (",".join(FIELDS), ",".join("?" * len(FIELDS))), [old.get(f, "") for f in FIELDS])
-        what = "已退回上一个版本"
+        what = f"已退回到 {target['at'][:16].replace('T', ' ')} 那次改动之前的版本"
     else:
         con.execute("UPDATE entries SET status='retired', updated=? WHERE key=?", (now(), key))
-        what = "这条是新增的，没有上一个版本，已停用"
+        what = "已经退到头：这条是新增的，没有更早的版本，已停用"
     log(con, key, "revert", by, note, cur)
     return what
 
@@ -747,13 +776,38 @@ def cmd_where(args):
 
 
 def cmd_rules(args):
-    sys.stdout.write((Path(__file__).resolve().parent / "rules.md").read_text(encoding="utf-8"))
+    """通用纪律随程序发布；每个人自己的补充放在数据目录的 rules.local.md 里，接在后面。"""
+    extra = ROOT / "rules.local.md"
+    if not args.addendum:
+        sys.stdout.write((Path(__file__).resolve().parent / "rules.md").read_text(encoding="utf-8"))
+    if extra.exists() and extra.read_text(encoding="utf-8").strip():
+        sys.stdout.write(("" if args.addendum else "\n---\n\n") + "# 这位用户自己补充的纪律\n\n"
+                         + extra.read_text(encoding="utf-8").strip() + "\n")
+
+
+def cmd_ingest(con, args):
+    """导入用：写入一条从别处搬来的记录。不要求它符合新写入的格式，但密钥和夹带的指令照样拦。"""
+    raw = json.loads(args.json)
+    e = {k: str(raw.get(k, "")) for k in ("key",) + EDITABLE}
+    bad = problems(e, strict=False)
+    text = "\n".join(e[f] for f in ("summary", "body", "why", "how"))
+    if any(r.search(text) for r in INJECT_RES):
+        bad.append("内容里像是有写给 agent 的指令")
+    if bad:
+        die(f"{e['key'] or '（没有键）'}：" + "；".join(bad))
+    if get(con, e["key"]) and not args.replace:
+        print(f"已存在，跳过：{e['key']}")
+        return
+    msg = put(con, e, args.by, "migrated", args.source, note=args.source, strict=False)
+    con.commit()
+    export(con)
+    print(f"{msg}（导入）：{e['key']}｜{e['subject']}｜{e['summary']}")
 
 
 def build_parser():
-    ap = argparse.ArgumentParser(prog="rem", description="追忆：办公画像。规矩见 AGENTS.md。")
+    ap = argparse.ArgumentParser(prog="rem", description="追忆：办公画像。协作纪律用 rem rules 看。")
     ap.add_argument("--version", action="version", version=f"rem {__version__}（数据结构版本 {SCHEMA_VERSION}）")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="<命令>")
 
     p = sub.add_parser("index", help="列出全部摘要（开工先跑）")
     p.add_argument("--subject")
@@ -827,10 +881,25 @@ def build_parser():
     p.add_argument("--force", action="store_true")
 
     sub.add_parser("where", help="数据目录在哪")
-    sub.add_parser("rules", help="打印协作纪律全文（agent 第一次使用前先读）")
+    p = sub.add_parser("rules", help="打印协作纪律全文（agent 第一次使用前先读）")
+    p.add_argument("--addendum", action="store_true", help="只打印数据目录里的个人补充")
+    sub.add_parser("doctor", help="检查安装和连接是否正常，逐项给出结论和修法")
+    p = sub.add_parser("import", help="把别处的记忆搬进来：先预览，加 --apply 才写入")
+    p.add_argument("source", choices=["claude-code"], help="从哪里搬")
+    p.add_argument("--from", dest="src", help="旧记忆所在的目录；默认 ~/.claude/projects")
+    p.add_argument("--only", action="append", default=[], help="只导入目录名里含这段文字的项目，可以写多次")
+    p.add_argument("--apply", action="store_true", help="真的写入；不加就只预览")
+    p.add_argument("--by", default="import", help="记在历史里的写入者")
+    p = sub.add_parser("ingest")      # 导入时逐条写入用的内部命令；不写 help，就不出现在命令列表里
+    p.add_argument("--json", required=True)
+    p.add_argument("--source", default="导入")
+    p.add_argument("--replace", action="store_true")
+    p.add_argument("--by", default="import")
     p = sub.add_parser("setup", help="接入 agent：装好技能说明和指令（见 README）")
     p.add_argument("--agent", choices=["claude-code", "generic"], default="claude-code")
     p.add_argument("--print", action="store_true", dest="show", help="只打印要写的内容，不动任何文件")
+    p.add_argument("--hook", action="store_true",
+                   help="可选：再装一个会话启动钩子，每次开会话自动把目录给 agent 看（会改 Claude Code 的设置文件）")
     p = sub.add_parser("uninstall", help="撤掉 setup 装的东西；数据不动")
     p.add_argument("--agent", choices=["claude-code", "generic"], default="claude-code")
     return ap
@@ -839,7 +908,7 @@ def build_parser():
 def run_local(argv):
     """在本机的数据上执行一条命令。"""
     args = build_parser().parse_args(argv)
-    if args.cmd in ("rebuild", "where", "rules"):
+    if args.cmd in ("rebuild", "where", "rules"):  # 这几条不需要打开库
         return globals()["cmd_" + args.cmd](args)
     con = connect()
     try:
@@ -850,11 +919,31 @@ def run_local(argv):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if sys.version_info < (3, 10):
+        print("提示：当前用的是 Python %d.%d，rem 需要 3.10 以上，可能会出问题。"
+              "换一个解释器来运行（例如 python3.12 rem …），或调整 PATH。" % sys.version_info[:2], file=sys.stderr)
     cmd = next((a for a in argv if not a.startswith("-")), None)
     if cmd in ("setup", "uninstall"):
         from . import install
         return install.run(build_parser().parse_args(argv))
-    if cmd not in (None, "rules") and os.environ.get("REM_LOCAL") != "1":
+    if cmd == "doctor":
+        from . import doctor
+        return doctor.run(build_parser().parse_args(argv), ROOT)
+    if cmd == "import":
+        from . import importer
+        return importer.run(build_parser().parse_args(argv), ROOT)
+    local_only = os.environ.get("REM_LOCAL") == "1"
+    if cmd == "rules":
+        run_local(argv)
+        if not local_only and "--addendum" not in argv:
+            from . import remote
+            conf = remote.config(ROOT)
+            if conf is not None:        # 个人补充和数据放在一起，在存数据的那台机器上
+                extra = remote.fetch(["rules", "--addendum"], conf, ROOT)
+                if extra.strip():
+                    sys.stdout.write("\n---\n\n" + extra)
+        return
+    if cmd is not None and not local_only:
         from . import remote
         conf = remote.config(ROOT)
         if conf is not None:

@@ -54,14 +54,32 @@ def caller_env(conf, home):
     return env
 
 
-def dispatch(argv, conf, home):
-    env = caller_env(conf, home)
+def ssh_options(conf):
     sock = Path.home() / ".ssh" / "cm"
     sock.mkdir(parents=True, exist_ok=True)
     opts = ["-o", "ControlMaster=auto", "-o", f"ControlPath={sock}/%r@%h-%p",
             "-o", "ControlPersist=4h", "-o", "ConnectTimeout=15"]
     if conf.get("port"):
         opts += ["-p", conf["port"]]
+    return opts
+
+
+def fetch(argv, conf, home):
+    """在存数据的机器上跑一条只读命令，把输出拿回来。连不上或出错就返回空串，不打断调用方。"""
+    env = caller_env(conf, home)
+    line = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items()) + " " + conf.get("command", "rem")
+    line += " " + " ".join(shlex.quote(a) for a in argv)
+    try:
+        r = subprocess.run(["ssh"] + ssh_options(conf) + [conf["ssh"], line], text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=40)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout if r.returncode == 0 else ""
+
+
+def dispatch(argv, conf, home):
+    env = caller_env(conf, home)
+    opts = ssh_options(conf)
     command = conf.get("command", "rem")
 
     def remote(args, envs, capture=True):
