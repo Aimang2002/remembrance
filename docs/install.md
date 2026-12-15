@@ -4,14 +4,12 @@
 
 程序只用 Python 标准库，需要 Python 3.10 以上。从仓库直接用的命令前面加 `./`，用 pip 或 pipx 装好后用 `rem`。除“从仓库直接用”一节外，下文都写成 `rem`。
 
-文中的 `<仓库地址>` 是占位符；仓库公开之前向作者要地址。
-
 ## 从仓库直接用
 
 不需要先安装程序。
 
 ```bash
-git clone <仓库地址> remembrance
+git clone https://github.com/Aimang2002/remembrance.git
 ```
 
 ```bash
@@ -55,13 +53,13 @@ python3.12 ./rem index
 用 pipx 装在一个独立环境里：
 
 ```bash
-pipx install git+<仓库地址>
+pipx install git+https://github.com/Aimang2002/remembrance.git
 ```
 
 也可以用 pip：
 
 ```bash
-python3 -m pip install --user git+<仓库地址>
+python3 -m pip install --user git+https://github.com/Aimang2002/remembrance.git
 ```
 
 装完运行：

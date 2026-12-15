@@ -1,5 +1,9 @@
 # Remembrance
 
+[![test](https://github.com/Aimang2002/remembrance/actions/workflows/test.yml/badge.svg)](https://github.com/Aimang2002/remembrance/actions/workflows/test.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+
 为 AI 智能体提供可共享、可追溯的个人工作画像，让每一个智能体都按你的方式协作。
 
 Remembrance 把你的工作方式、环境信息和协作约定沉淀为一份结构化的画像，供 Claude Code、Codex 等智能体共同使用。智能体通过统一的命令行接口 `rem` 按需读取、即时更新，并遵循同一套协作纪律，从而在不同会话、不同机器、不同智能体之间保持一致的协作体验。
@@ -85,14 +89,14 @@ agent 开工时运行 `rem index`，拿到一份很短的目录。当前项目�
 从仓库直接用：
 
 ```bash
-git clone <仓库地址> remembrance
+git clone https://github.com/Aimang2002/remembrance.git
 ```
 
 ```bash
 cd remembrance
 ```
 
-`<仓库地址>` 是占位符；仓库公开之前向作者要地址。用 pip 或 pipx 安装、卸载的办法见[安装与卸载](docs/install.md)。
+用 pip 或 pipx 安装、卸载的办法见[安装与卸载](docs/install.md)。
 
 ## 快速开始
 
