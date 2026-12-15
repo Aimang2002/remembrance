@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "remembrance"
 description = "追忆：让不同的 agent 都按同一个人的方式协作的办公画像"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = []
 dynamic = ["version"]
 
