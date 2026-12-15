@@ -229,6 +229,18 @@ def put(con, e, by, origin, quote, note="", strict=True):
     return "已更新" if old else "已新增"
 
 
+# 写入时字面相似到这个程度才拦下来问。实测：换个说法的重复字面上查不出来（0.25 上下），
+# 而门槛放低会把四分之一的新条目误拦一次，拖慢“一句话当场记”。换说法的重复靠整理来合并。
+RELATED_AT = 0.45
+
+
+def neighbours(con, e, limit=6):
+    """同一个主体下已有的其他条目。写完之后列给写的人看一眼，不拦。"""
+    rows = con.execute("SELECT key, summary FROM entries WHERE status='active' AND subject=? AND key<>? "
+                       "ORDER BY updated DESC LIMIT ?", (e["subject"], e["key"], limit)).fetchall()
+    return [f"  - {r['key']} — {r['summary']}" for r in rows]
+
+
 def grams(text):
     t = re.sub(r"[\W_]+", "", text.casefold())
     return {t[i:i + 2] for i in range(len(t) - 1)}
@@ -244,7 +256,7 @@ def related(con, e, limit=5):
         if not mine or not theirs:
             continue
         score = len(mine & theirs) / min(len(mine), len(theirs)) + 0.1 * (r["subject"] == e["subject"])
-        if score >= 0.3:
+        if score >= RELATED_AT:
             out.append((-score, r["key"], r))
     return [r for _, _, r in sorted(out)[:limit]]
 
@@ -259,6 +271,8 @@ def reconfirm(con, old, by, quote):
     con.execute("UPDATE entries SET quote=?, updated=? WHERE key=?", (quote, now(), old["key"]))
     log(con, old["key"], "reconfirm", by, quote)
     finish(con, f"已有这一条，记为再确认：{old['key']}（{old['summary']}）")
+    print("它的正文是：" + old["body"].replace("\n", " ")[:160])
+    print("再确认只用于同一件事。他这次说的如果只是沾边（同一台机器、同一个话题，做法不同），用新的键另记一条。")
 
 
 def gate(con, e, args, verb):
@@ -543,6 +557,11 @@ def cmd_save(con, args):
         return
     msg = put(con, e, args.by, "user", args.quote, strict=not kept)
     finish(con, f"{msg}：{args.key}｜{e['subject']}｜{e['summary']}")
+    if not old:
+        near = neighbours(con, e)
+        if near:
+            print(f"“{e['subject']}”下已有这些，扫一眼；真有说同一件事的，之后用 propose --merge 合并：")
+            print("\n".join(near))
 
 
 def cmd_observe(con, args):

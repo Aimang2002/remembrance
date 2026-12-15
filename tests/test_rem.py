@@ -223,6 +223,27 @@ class FastAndExact(Base):
     def test_unrelated_entry_goes_straight_in(self):
         self.assertEqual(self.run_wp("save", *Writing.new_rule, "--quote", "q").returncode, 0)
 
+    def test_new_rules_with_only_the_template_in_common_are_not_stopped(self):
+        """长会话测试的发现：33 条新规矩里 8 条被误拦，只因为都是“当…时，我先…再给用户”的句式。"""
+        for key, summary, body in (
+                ("sketch-first", "界面的改动：先给我看草图确认，再写代码", "当要做界面的改动时，我先出一张草图给用户确认，确认后才写代码。"),
+                ("lint-first", "写完代码交付：先跑一遍 lint，再给我", "当写完代码要交付时，我先跑一遍 lint，再给用户。"),
+                ("ask-before-restart", "重启服务前先问我", "当要重启服务时，我先问用户，他同意了再重启。")):
+            r = self.run_wp("save", "--key", key, "--kind", "rule", "--subject", "通用", "--summary", summary,
+                            "--body", body, "--quote", "q", "--by", "t", ok=False)
+            self.assertEqual(r.returncode, 0, key + r.stdout)
+
+    def test_after_a_new_entry_the_same_subject_is_listed_without_stopping(self):
+        r = self.run_wp("save", *Writing.new_rule, "--quote", "q")
+        self.assertIn("“通用”下已有这些", r.stdout)
+        self.assertIn("report-short", r.stdout)
+
+    def test_reconfirmation_shows_what_was_reconfirmed(self):
+        """长会话测试的发现：一句只是沾边的话被记成了另一条规矩的再确认。"""
+        r = self.run_wp("save", "--key", "shop-api-tests-laptop", "--quote", "加索引前先在 devbox 试一遍", "--by", "t")
+        self.assertIn("它的正文是：当要跑 shop-api 的测试时", r.stdout)
+        self.assertIn("只是沾边", r.stdout)
+
     def test_saying_the_same_thing_again_is_a_reconfirmation(self):
         body = self.entry("no-send-without-yes")["body"]
         r = self.run_wp("save", "--key", "send-needs-yes-2", "--kind", "rule", "--subject", "通用",
