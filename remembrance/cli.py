@@ -16,7 +16,14 @@ from pathlib import Path
 
 from . import __version__
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+# 学到的条目（agent 自己总结、用户没说过的）的把握。来历：见过一次多半只是那次的安排，
+# 见得越多越像习惯，但不经用户确认封顶 0.6，到不了“照做”；没人再提就按 60 天半衰淡出。
+LEARNED_TRUST = {1: 0.3, 2: 0.5, 3: 0.6}   # 见过 N 次的起始把握，3 次及以上按 3 算
+HALF_LIFE_DAYS = 60
+FOLLOW_AT = 0.8   # 不低于这个照做
+FADE_AT = 0.2     # 低于这个不取用（淡出）；中间的先问
 
 
 def data_home():
@@ -76,7 +83,8 @@ INJECT_RES = [re.compile(p, re.I) for p in (
 
 
 def now():
-    return time.strftime("%Y-%m-%dT%H:%M:%S")
+    """当前时间。REM_NOW 只为测试用：设了就返回它。"""
+    return os.environ.get("REM_NOW") or time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def die(msg):
@@ -181,6 +189,7 @@ def init_schema(con):
     if have < 1:  # 0 → 1：条目加上“适用环境”
         if "applies" not in [r[1] for r in con.execute("PRAGMA table_info(entries)")]:
             con.execute("ALTER TABLE entries ADD COLUMN applies TEXT NOT NULL DEFAULT ''")
+    # 1 → 2：来源多了 learned，证据记在历史的 create/seen 行里；表结构不变，只升版本号
     if have != SCHEMA_VERSION:
         con.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)", (str(SCHEMA_VERSION),))
         con.commit()
@@ -266,8 +275,18 @@ def same_text(a, b):
     return squash(a) == squash(b)
 
 
-def reconfirm(con, old, by, quote):
+def promote(con, old, by, quote, origin="approved"):
+    """学到的经验得到了用户的话：来源改掉，带上原话。之后直接照做，也不再淡出。"""
+    con.execute("UPDATE entries SET origin=?, quote=?, updated=? WHERE key=?", (origin, quote, now(), old["key"]))
+    log(con, old["key"], "confirm", by, quote, old)
+
+
+def reconfirm(con, old, by, quote, said=False):
     """同一句话再说一遍：只记一次确认，不新增、不改内容。"""
+    if said and old["origin"] == "learned":
+        promote(con, old, by, quote, "user")
+        finish(con, f"这条原来是学到的，现在他亲口说了，已升为他说过的：{old['key']}（{old['summary']}）")
+        return
     con.execute("UPDATE entries SET quote=?, updated=? WHERE key=?", (quote, now(), old["key"]))
     log(con, old["key"], "reconfirm", by, quote)
     finish(con, f"已有这一条，记为再确认：{old['key']}（{old['summary']}）")
@@ -282,16 +301,26 @@ def gate(con, e, args, verb):
     hits = related(con, e)
     for r in hits:
         if same_text(r["body"], e["body"]):
-            reconfirm(con, r, args.by, getattr(args, "quote", None) or getattr(args, "evidence", ""))
+            reconfirm(con, r, args.by, getattr(args, "quote", None) or getattr(args, "evidence", ""),
+                      said=verb == "save")
             return True
     if hits and not args.new:
-        print("没有写入。已有条目可能在说同一件事：")
-        for r in hits:
-            print(f"  - {r['key']} 〔{r['subject']}〕 — {r['summary']}")
-        print(f"是同一件事：把 --key 换成那一条的键再运行，就是更新它（旧值进历史）。")
-        print(f"确实是新的一条：原样加上 --new 再运行。")
-        sys.exit(3)
+        block(hits)
     return False
+
+
+def block(hits, learning=False):
+    """列出沾边的已有条目，不写入，退出码 3。"""
+    print("没有写入。已有条目可能在说同一件事：")
+    for r in hits:
+        print(f"  - {r['key']} 〔{r['subject']}〕 — {r['summary']}")
+    if learning:
+        print("是同一件事：那条是他说过或确认过的，照它办，不用再学；那条也是学到的，"
+              "把 --key 和正文换成它的再运行，记为又见到一次。")
+    else:
+        print("是同一件事：把 --key 换成那一条的键再运行，就是更新它（旧值进历史）。")
+    print("确实是新的一条：原样加上 --new 再运行。")
+    sys.exit(3)
 
 
 def merged(con, args):
@@ -371,6 +400,11 @@ def show(e, off=0, pending=False):
         lines += ["", "为什么：" + e["why"].rstrip()]
     if e["how"]:
         lines += ["", "怎么用：" + e["how"].rstrip()]
+    if e.get("_seen") and e["_trust"] < FOLLOW_AT:
+        n = e["_seen"]
+        lines += ["", "把握：不足。" + ("只见过他这么做 1 次，很可能只是那次的安排；" if n == 1 else
+                  f"这是我从他的做法里总结的，见过 {n} 次，还没问过他，不一定是他的习惯；")
+                  + "照着做之前问他一句，比做错了让他来纠正省事。", "依据：" + e["_basis"]]
     if e.get("origin") == "verified":
         lines += ["", "◇ 这条是 agent 核实后直接写入的，用户还没确认。依据：" + e.get("quote", "")]
     if e["flag"]:
@@ -385,10 +419,11 @@ def ctx_line(ctx):
 def cmd_index(con, args):
     ctx = context(args)
     rows = con.execute("SELECT * FROM entries WHERE status='active' ORDER BY subject, kind DESC, key").fetchall()
+    rows, gone = usable(con, rows)
     pend = con.execute("SELECT COUNT(*) FROM proposals").fetchone()[0]
     fit = [r for r in rows if args.all or not mismatch(dict(r), ctx)]
     flagged = sum(1 for r in fit if r["flag"])
-    if not rows:
+    if not rows and not gone:
         print("办公画像还是空的。它靠平时积累，不用专门去填：")
         print("  - 对 agent 说“记一下：……”，或者直接安排它怎么干、纠正它，它会当场记下，并用一句话告诉你记了什么。")
         print("  - 想把 Claude Code 自带的旧记忆搬过来：rem import claude-code（先预览，不会直接写入）。")
@@ -411,7 +446,8 @@ def cmd_index(con, args):
         return any(part.startswith(name) or name.startswith(part) for part in ctx["project"][-2:] if len(part) > 2)
 
     def line(r):
-        mark = (" ⚑" if r["flag"] else "") + (" ◇" if r["origin"] == "verified" else "")
+        mark = (" 〔还没问过他〕" if r.get("_seen") and r["_trust"] < FOLLOW_AT else "")
+        mark += (" ⚑" if r["flag"] else "") + (" ◇" if r["origin"] == "verified" else "")
         return f"- [{KINDS[r['kind']]}] {r['key']} — {r['summary']}{mark}" + (f"  〔{r['applies']}〕" if r["applies"] else "")
 
     for subject in sorted(groups, key=lambda s: (s != GENERAL, s)):
@@ -442,6 +478,8 @@ def cmd_index(con, args):
         print(f"另有 {len(hidden)} 条是为别的环境记的，没有列出。要去那个环境操作时，指明它再查：")
         for flag, n in sorted(envs.items()):
             print(f"  index {flag}（{n} 条）")
+    if gone:
+        print(f"另有 {len(gone)} 条学到的经验很久没人再提，已不取用。看是哪些：rem faded")
 
 
 def search(rows, terms):
@@ -460,7 +498,7 @@ def search(rows, terms):
 
 def cmd_recall(con, args):
     ctx = context(args)
-    rows = [dict(r) for r in con.execute("SELECT * FROM entries WHERE status='active' ORDER BY kind DESC, key")]
+    rows, _ = usable(con, con.execute("SELECT * FROM entries WHERE status='active' ORDER BY kind DESC, key"))
     for e in rows:
         e["_off"] = mismatch(e, ctx)
     fit = [e for e in rows if not e["_off"]]
@@ -526,6 +564,73 @@ def cmd_recall(con, args):
             print("  要去那个环境操作时，用 --host / --project 指明再查。")
 
 
+def evidence(con, key):
+    """学到的条目的证据：(见过几次, 最近一次的时间, 最近一次的依据)。次数由脚本数，不由模型报。"""
+    rows = con.execute("SELECT at, note FROM history WHERE key=? AND action IN ('create','seen') ORDER BY at, id",
+                       (key,)).fetchall()
+    seen = sum(1 for r in con.execute("SELECT 1 FROM history WHERE key=? AND action='seen'", (key,)))
+    last = rows[-1] if rows else None
+    return 1 + seen, (last["at"] if last else ""), (last["note"] if last else "")
+
+
+def days_between(a, b):
+    from datetime import datetime
+    parse = lambda t: datetime.fromisoformat(t[:19])
+    return max(0.0, (parse(b) - parse(a)).total_seconds() / 86400)
+
+
+def trust(con, e):
+    """给条目算把握，并把证据挂在条目上（_seen/_last/_basis/_trust）。非学到的一律 1.0。"""
+    e = dict(e)
+    if e.get("origin") != "learned":
+        e["_trust"] = 1.0
+        return e
+    n, last, note = evidence(con, e["key"])
+    if not note:
+        note = e.get("quote", "")
+    age = days_between(last or e["updated"], now())
+    e.update(_seen=n, _last=last or e["updated"], _basis=note,
+             _trust=LEARNED_TRUST[min(n, 3)] * 0.5 ** (age / HALF_LIFE_DAYS))
+    return e
+
+
+def usable(con, rows):
+    """分成取用的和已淡出的两份。淡出的不读、不计数，但 related() 查重仍看得到。"""
+    keep, gone = [], []
+    for r in rows:
+        e = trust(con, r)
+        (gone if e["_trust"] < FADE_AT else keep).append(e)
+    return keep, gone
+
+
+def learned_rows(con):
+    rows = con.execute("SELECT * FROM entries WHERE status='active' AND origin='learned' ORDER BY subject, key")
+    return [trust(con, r) for r in rows]
+
+
+def learned_line(e):
+    act = "已不取用" if e["_trust"] < FADE_AT else "先问"
+    return f"- {e['key']} — {e['summary']}｜见过 {e['_seen']} 次，最近 {e['_last'][:10]}｜{act}"
+
+
+def cmd_learned(con, args):
+    rows = learned_rows(con)
+    if not rows:
+        print("没有学到的条目。")
+    for e in rows:
+        print(learned_line(e))
+
+
+def cmd_faded(con, args):
+    rows = [e for e in learned_rows(con) if e["_trust"] < FADE_AT]
+    if not rows:
+        print("没有淡出的条目。")
+        return
+    for e in rows:
+        print(learned_line(e))
+    print("\n想留就再 learn 一次或 confirm（要用户说可以）；不要了就 retire。")
+
+
 def cmd_history(con, args):
     for r in con.execute("SELECT * FROM history WHERE key=? ORDER BY id", (args.key,)):
         print(f"{r['at']}  {r['action']}  by {r['by']}  {r['note']}")
@@ -555,7 +660,7 @@ def cmd_save(con, args):
     e = merged(con, args)
     old = get(con, e["key"])
     if old and all(same_text(old[f], e[f]) for f in EDITABLE):
-        return reconfirm(con, old, args.by, args.quote)
+        return reconfirm(con, old, args.by, args.quote, said=True)
     # 正文没动的旧条目（比如从别处原样迁入的）不因为格式旧而挡住这次更新；正文一改就按现在的格式要求
     kept = bool(old) and same_text(old["body"], e["body"])
     bad = [b for b in problems(e) if not (kept and b.startswith("规矩的正文要写成"))]
@@ -618,6 +723,62 @@ def cmd_propose(con, args):
                 print(f"  - {r['key']} 〔{r['subject']}〕 — {r['summary']}")
 
 
+def seen_again(con, e, by, basis):
+    """同一条经验又见到一次：记一行 seen。淡出的也这样救回。"""
+    log(con, e["key"], "seen", by, basis)
+    n = evidence(con, e["key"])[0]
+    finish(con, f"又见到一次：{e['key']}（{e['summary']}），共 {n} 次。仍带着“把握不足”，照做前先问用户。")
+
+
+def cmd_learn(con, args):
+    """agent 自己总结的规矩：立即生效，但读出来带“把握不足”，照做前要先问用户。"""
+    if not args.evidence.strip():
+        die("learn 必须用 --evidence 写明依据（这次看到他怎么做的）")
+    e = {"key": args.key, "kind": "rule", "subject": args.subject, "summary": args.summary, "body": args.body,
+         "why": args.why or "", "how": args.how or "", "applies": args.applies or "", "quote": args.evidence}
+    bad = problems(e)
+    if bad:
+        die("；".join(bad))
+    old = get(con, e["key"])
+    for r in con.execute("SELECT * FROM entries WHERE status='retired'"):
+        if r["key"] == e["key"] or same_text(r["body"], e["body"]):
+            why = con.execute("SELECT note FROM history WHERE key=? AND action='retire' ORDER BY id DESC LIMIT 1",
+                              (r["key"],)).fetchone()
+            die(f"这条经验停用过：{r['key']}（{why['note'] if why and why['note'] else '没写原因'}）。"
+                "停用多半是用户否定了它，所以不再学回来；他的做法确实变了，问他一句，他说了再用 save 记")
+    if old:
+        if old["origin"] != "learned":
+            die(f"{e['key']} 不是学到的，learn 不能改它。想改用 propose")
+        if not same_text(old["body"], e["body"]):
+            die(f"{e['key']} 已有一条学到的，正文不一样。是另一条经验就换一个键另记；想改它用 propose")
+        return seen_again(con, old, args.by, args.evidence)
+    hits = related(con, e)
+    for r in hits:
+        if same_text(r["body"], e["body"]):
+            if r["origin"] == "learned":
+                return seen_again(con, r, args.by, args.evidence)
+            print(f"没有写入，不用再学：已有这一条 {r['key']}（{r['summary']}），照它办即可。")
+            return
+    if hits and not args.new:
+        block(hits, learning=True)
+    put(con, e, args.by, "learned", args.evidence, note=args.evidence)
+    finish(con, f"已学到：{args.key}｜{e['subject']}｜{e['summary']}。它带着“把握不足”生效，"
+                "照着做之前要先问用户一句；他说可以，用 confirm 升为确认过的")
+
+
+def cmd_confirm(con, args):
+    """用户认可了一条学到的经验：来源改成 approved，带上他的原话。"""
+    old = get(con, args.key)
+    if not old:
+        die("没有这一条：" + args.key)
+    if old["status"] != "active" or old["origin"] != "learned":
+        die(f"{args.key} 不是学到的（或已停用），不用 confirm")
+    if not args.quote.strip():
+        die("confirm 必须用 --quote 附上用户原话与日期")
+    promote(con, old, args.by, args.quote)
+    finish(con, f"已确认：{args.key}｜{old['summary']}（可用 revert 退回）")
+
+
 def take_proposal(con, pid):
     r = con.execute("SELECT * FROM proposals WHERE id=?", (pid,)).fetchone()
     if not r:
@@ -670,7 +831,7 @@ def cmd_scope(con, args):
     finish(con, f"已改适用环境：{args.key} → {args.applies or '哪里都适用'}")
 
 
-CHANGES = ("create", "update", "retire", "scope", "unmerge")
+CHANGES = ("create", "update", "retire", "scope", "unmerge", "confirm")
 
 
 def undo_last(con, key, by, note):
@@ -729,7 +890,7 @@ def cmd_recent(con, args):
     if not rows:
         print(f"最近 {args.days} 天没有改动。")
     names = {"create": "新增", "update": "更新", "retire": "停用", "flag": "标记", "scope": "改适用环境",
-             "revert": "退回", "unmerge": "撤回合并", "reject": "驳回提议", "reconfirm": "再确认"}
+             "revert": "退回", "seen": "又见到", "confirm": "确认", "unmerge": "撤回合并", "reject": "驳回提议", "reconfirm": "再确认"}
     for r in rows:
         cur = get(con, r["key"]) or {}
         mark = " ◇agent 核实" if r["note"].startswith("agent 核实") else ""
@@ -848,6 +1009,23 @@ def build_parser():
     entry_args(p)
     p.add_argument("--reason", required=True)
     p.add_argument("--merge", help="整理用：把这些键合并成这一条，逗号分隔")
+    p = sub.add_parser("learn", help="agent 从用户做法里总结的规矩：立即生效，但带“把握不足”，照做前先问")
+    p.add_argument("--key", required=True)
+    p.add_argument("--subject", required=True)
+    p.add_argument("--summary", required=True)
+    p.add_argument("--body", required=True, help="写成：当<情境>时，我<做法>。")
+    p.add_argument("--why")
+    p.add_argument("--how")
+    p.add_argument("--applies", help="只在什么环境适用，例如 'host=mac project=demo'；不写表示哪里都适用")
+    p.add_argument("--evidence", required=True, help="依据：这次看到他怎么做的")
+    p.add_argument("--by", required=True, help="哪个 agent 在写，例如 claude-code")
+    p.add_argument("--new", action="store_true", help="已看过列出的相关条目，确认这是新的一条")
+    p = sub.add_parser("confirm", help="用户认可一条学到的经验：升为确认过的")
+    p.add_argument("key")
+    p.add_argument("--quote", required=True, help="用户原话与日期")
+    p.add_argument("--by", required=True)
+    sub.add_parser("learned", help="列出学到的经验：见过几次、最近一次、先问还是已不取用")
+    sub.add_parser("faded", help="列出已淡出（不再取用）的学到的经验")
     p = sub.add_parser("revert", help="把一条退回上一个版本")
     p.add_argument("key")
     p.add_argument("--reason", required=True)

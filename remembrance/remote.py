@@ -17,7 +17,7 @@ import sys
 import time
 from pathlib import Path
 
-READS = {"index", "recall", "pending", "history", "recent", "where"}
+READS = {"index", "recall", "pending", "history", "recent", "where", "learned", "faded"}
 MIRROR_MAX_AGE = 600  # 秒
 
 

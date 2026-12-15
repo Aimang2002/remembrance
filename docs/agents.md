@@ -14,7 +14,7 @@ rem setup
 
 它主要装两样东西：
 
-- `~/.claude/skills/remembrance/SKILL.md`：Skill 说明。告诉 Claude，第一次写入前先读 `rem rules`，开工跑 `rem index`，碰到主体先 `recall`，用户说的当场用 `save` 记下，自己的推断用 `propose`。
+- `~/.claude/skills/remembrance/SKILL.md`：Skill 说明。告诉 Claude，第一次写入前先读 `rem rules`，开工跑 `rem index`，碰到主体先 `recall`，用户说的当场用 `save` 记下，从用户做法里学到的经验用 `learn`，读到“把握：不足”的条目先问用户。
 - `~/.claude/CLAUDE.md` 里一段带标记的指令：每个会话都读。它规定写入走画像、不往 Claude Code 自带的记忆里写新内容、连不上数据机器时要说明。旧记忆可以读，和画像不一致时以画像为准。
 
 它还会在需要时建立 `rem` 链接，并创建数据目录。`CLAUDE.md` 里别的内容不动。先看它要写什么：
@@ -49,7 +49,7 @@ rem setup --print --hook
 rem setup --agent generic
 ```
 
-片段包含使用 `rules`、`index`、`recall`、`save`、`propose` 的要求。把它放进那个 agent 每次都会读的指令文件，例如它的 `AGENTS.md`。命令本身只打印，不改那个文件。写进去后，下一次会话生效。
+片段包含使用 `rules`、`index`、`recall`、`save`、`learn` 的要求。把它放进那个 agent 每次都会读的指令文件，例如它的 `AGENTS.md`。命令本身只打印，不改那个文件。写进去后，下一次会话生效。
 
 ## 其他 agent
 
@@ -87,15 +87,17 @@ rem recall shop-web
 rem save --key report-conclusion-first --kind rule --subject 汇报 --summary '汇报开头先说结论' --body '当向用户汇报时，我先把结论放在最前面。' --by claude-code --quote '汇报的时候先说结论（2026-12-15）'
 ```
 
-用户说的写入带 `--quote` 原话；agent 亲手核实的事实（地址、端口、路径、状态）用 `rem observe` 并附 `--evidence`；推断和“你看着办”用 `rem propose`，进待审区；发现可疑但核实不了用 `rem flag`。核实的事实只能用 `observe` 写事实和背景，不能用它写规矩。写入类命令都要带 `--by`。
+用户说的写入带 `--quote` 原话；agent 亲手核实的事实（地址、端口、路径、状态）用 `rem observe` 并附 `--evidence`；从用户的做法里学到的经验用 `rem learn` 并附 `--evidence`，立即生效但带“把握：不足”；合并、想改用户说过的条目和“你看着办”用 `rem propose`，进待审区；发现可疑但核实不了用 `rem flag`。核实的事实只能用 `observe` 写事实和背景，不能用它写规矩。写入类命令都要带 `--by`。
 
 脚本列出字面很像的已有条目并停下时，是同一件事就换成那一条的键再运行，确实是新的就加 `--new`。待审区里的内容不算数，agent 不能照它办事，也不能自己批准；用户明确说批准或驳回后，才用 `approve` 或 `reject` 代他执行。
 
-收尾时它回头看一遍这次对话，把讲怎么干的指示和纠正补上，然后列出这次记了哪些、提了哪些待审；一条都没有就写“这次没有要记的”。每次写入后，它用一句话告诉你记了什么。这些收尾和汇报的要求也都在 `rem rules` 里。
+读到带“把握：不足”的条目，agent 照做前会先问你一句，比如“我打算像上次那样……，可以吗？”。你说可以，它用 `confirm` 定下来，以后不再问；你说不是，它用 `retire` 停用；你只说这次不用，画像不动。
+
+收尾时它回头看一遍这次对话，把讲怎么干的指示和纠正补上，想一想有没有值得 `learn` 的经验，然后列出这次记了哪些、学到了哪些、提了哪些待审；一条都没有就写“这次没有要记的”。每次写入后，它用一句话告诉你记了什么。这些收尾和汇报的要求也都在 `rem rules` 里。
 
 ## 完整示例
 
-下面是一串完整命令，从一份空数据开始按顺序运行。这样提议编号会是 1、2、3；你自己的数据里，编号以 `rem pending` 显示的为准。
+下面是一串完整命令，从一份空数据开始按顺序运行。这样合并提议的编号会是 1；你自己的数据里，编号以 `rem pending` 显示的为准。
 
 这些命令用户本人也能直接运行。写入类命令的 `--by` 填自己的名字即可；下面用户自己保存那条用 `--by user`，把 `user` 换成你的名字。
 
@@ -123,39 +125,52 @@ rem flag devbox-ssh --reason 'SSH 端口可能已经换了，用户也不确定'
 rem scope devbox-ssh --applies 'host=devbox' --by claude-code
 ```
 
-agent 提两个待审的规矩。第一条根据用户最近的做法推断，第二条依据很弱：
+agent 看到用户发版前让它先停掉 `devbox` 上的旧容器，记下这条经验，附上看到了什么：
+
 
 ```bash
-rem propose --key shop-web-release --kind rule --subject shop-web --summary 'shop-web 发版前先跑测试' --body '当在 shop-web 发版时，我先运行 make test。' --by claude-code --reason '最近几次发版前，用户都要求先跑测试'
+rem learn --key shop-web-stop-old-container --subject shop-web --summary 'shop-web 发版前先停 devbox 上的旧容器' --body '当给 shop-web 发版时，我先停掉 devbox 上的旧容器。' --new --by claude-code --evidence '12-14 发版前，用户让我先 docker stop 旧容器'
 ```
+
+这里带了 `--new`：`shop-web` 下已经有一条讲发版的规矩，脚本会先把它列出来让 agent 对照，确认不是同一件事才加 `--new` 写入。
+
+它立即生效，但读出来带“把握：不足”。agent 又猜了一条依据很弱的：
 
 ```bash
-rem propose --key shop-web-release-wednesday --kind rule --subject shop-web --summary 'shop-web 只在周三发版' --body '当给 shop-web 发版时，我先看今天是不是周三。' --by claude-code --reason '我观察到最近几次都在周三发版，用户没有明确说过'
+rem learn --key shop-web-release-wednesday --subject shop-web --summary 'shop-web 只在周三发版' --body '当给 shop-web 发版时，我先看今天是不是周三。' --new --by claude-code --evidence '这次发版在周三，上次好像也是，用户没有说过原因'
 ```
 
-看待审区，记下编号：
+看学到的条目、各见过几次：
 
 ```bash
-rem pending
+rem learned
 ```
 
-这时会看到 1 和 2。用户批准 1、驳回 2，agent 代他执行：
+下次发版时，agent 读到这两条，先问用户：“我打算像上次那样先停掉旧容器，可以吗？”用户说可以，agent 定下来：
 
 ```bash
-rem approve 1 --quote '发版前跑测试可以，记下来（2026-12-15）' --by claude-code
+rem confirm shop-web-stop-old-container --quote '对，以后都先停（2026-12-15）' --by claude-code
 ```
+
+用户说周三那条不是规矩，只是碰巧，agent 停用它：
 
 ```bash
-rem reject 2 --by claude-code
+rem retire shop-web-release-wednesday --quote '不是非得周三，碰巧而已（2026-12-15）' --by claude-code
 ```
 
-现在有两条在说同一件事的规矩。agent 提出合并成一条新规矩：
+后来用户换了个说法又讲了一遍跑测试的事，agent 没认出是同一件事，另记了一条：
 
 ```bash
-rem propose --key shop-web-release-check --kind rule --subject shop-web --summary 'shop-web 发版前先跑测试' --body '当在 shop-web 发版时，我先运行 make test。' --merge shop-web-release,shop-web-release-old --by claude-code --reason '两条在说同一件事，合并成一条'
+rem save --key shop-web-test-first --kind rule --subject shop-web --summary 'shop-web 上线前测试要过' --body '当准备把 shop-web 推上线时，我确认测试全部通过。' --new --by claude-code --quote '上线前测试得是过的（2026-12-15）'
 ```
 
-看待审区，会看到合并提议的编号是 3：
+现在有两条在说同一件事的规矩。agent 提出合并成一条：
+
+```bash
+rem propose --key shop-web-release-check --kind rule --subject shop-web --summary 'shop-web 发版前先跑测试' --body '当在 shop-web 发版时，我先运行 make test，通过了再发。' --merge shop-web-release-old,shop-web-test-first --by claude-code --reason '两条在说同一件事，合并成一条'
+```
+
+看待审区，会看到合并提议的编号是 1：
 
 ```bash
 rem pending
@@ -164,7 +179,7 @@ rem pending
 用户批准后执行，再演示撤回合并：
 
 ```bash
-rem approve 3 --quote '合在一起可以（2026-12-15）' --by claude-code
+rem approve 1 --quote '合在一起可以（2026-12-15）' --by claude-code
 ```
 
 ```bash
