@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "remembrance"
-description = "追忆：为 AI 智能体提供可共享、可追溯的个人工作画像"
+description = "Remembrance：为 AI 智能体提供可共享、可追溯的个人工作画像"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []

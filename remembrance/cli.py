@@ -1,4 +1,4 @@
-"""追忆（Remembrance）的命令行：办公画像的唯一出入口。规矩用 `rem rules` 看。
+"""Remembrance 的命令行：办公画像的唯一出入口。规矩用 `rem rules` 看。
 
 只用标准库。数据在本机的数据目录里，不在代码仓库里。
 """
@@ -1202,7 +1202,7 @@ def cmd_ingest(con, args):
 
 
 def build_parser():
-    ap = argparse.ArgumentParser(prog="rem", description="追忆：办公画像。协作纪律用 rem rules 看。")
+    ap = argparse.ArgumentParser(prog="rem", description="Remembrance：办公画像。协作纪律用 rem rules 看。")
     ap.add_argument("--version", action="version", version=f"rem {__version__}（数据结构版本 {SCHEMA_VERSION}）")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="<命令>")
 

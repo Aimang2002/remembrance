@@ -1,4 +1,4 @@
-"""rem setup / rem uninstall：把追忆接到 agent 上，或者撤掉。只动自己写的东西，不碰数据。"""
+"""rem setup / rem uninstall：把 Remembrance 接到 agent 上，或者撤掉。只动自己写的东西，不碰数据。"""
 import json
 import os
 import shutil

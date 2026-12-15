@@ -1,6 +1,6 @@
 # 在这个仓库里干活
 
-这是“追忆”（`rem`）的代码仓库。**使用** `rem` 时要守的纪律在 `remembrance/rules.md`（也可以运行 `./rem rules`），那份文件随程序一起发布。本文件只讲怎么**改**这个仓库。
+这是 Remembrance（`rem`）的代码仓库。**使用** `rem` 时要守的纪律在 `remembrance/rules.md`（也可以运行 `./rem rules`），那份文件随程序一起发布。本文件只讲怎么**改**这个仓库。
 
 - 仓库里不放任何人的真实数据。例子和测试数据用 `tests/fixture.py` 里编的那一套。
 - 改代码前后都跑 `python3 tests/test_rem.py`，全部通过才算完。新功能带测试。
