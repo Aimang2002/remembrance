@@ -287,8 +287,8 @@ class Other(LearnBase):
         self.assertIn(many(2), self.show(KEY, at="2027-01-02T00:00:00"))
         self.assertIn("见过 2 次", self.run_wp("learned", at="2027-01-02T00:00:00").stdout)
 
-    def test_schema_version_is_2(self):
-        self.assertIn("数据结构版本 2", self.run_wp("--version").stdout)
+    def test_schema_version_is_3(self):
+        self.assertIn("数据结构版本 3", self.run_wp("--version").stdout)
 
 
 class Promotion(LearnBase):

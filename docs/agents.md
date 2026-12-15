@@ -188,6 +188,40 @@ rem unmerge shop-web-release-check --by claude-code
 
 撤回后，两条旧规矩恢复生效。
 
+接着演示角色。用户说：“shop-web 和 shop-api 是公司的项目，/home/me/side 下面是我自己的。”agent 用他的原话定义两个角色：
+
+```bash
+rem role set 公司 --when 'project=shop-web,shop-api' --quote 'shop-web 和 shop-api 是公司的项目（2026-12-15）' --by claude-code
+```
+
+```bash
+rem role set 个人 --when 'path=/home/me/side' --quote '/home/me/side 下面是我自己的（2026-12-15）' --by claude-code
+```
+
+用户又说“公司这边提交用公司的署名”。这句话明显只针对公司，所以带上 `role=公司`：
+
+```bash
+rem save --key company-commit-author --kind rule --subject 代码提交 --summary '公司项目提交用公司署名' --body '当在公司的项目里提交代码时，我用公司的署名。' --applies 'role=公司' --by claude-code --quote '公司这边提交用公司的署名（2026-12-15）'
+```
+
+在个人目录下开工（这里用 `REM_CWD` 假装当前目录在 `/home/me/side/notes-cli`）。`index` 写着当前角色是“个人”，公司那条做法列在“别的角色下的做法（参考）”一节里：看得到，但不当成这里该做的事：
+
+```bash
+REM_CWD=/home/me/side/notes-cli rem index
+```
+
+读出整条时，它会标明这是“公司”角色下的做法，只作参考。要在这里替公司办事时，指明角色再查，它就成了该照做的那一条：
+
+```bash
+REM_CWD=/home/me/side/notes-cli rem recall --key company-commit-author --role 公司
+```
+
+看定义了哪些角色、各挂了几条旁支：
+
+```bash
+rem role
+```
+
 ## 补充：几个容易卡住的地方
 
 **更新一条已有的条目**，只需要带上键和要改的那一项，其余沿用原来的：

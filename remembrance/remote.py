@@ -44,6 +44,8 @@ def caller_env(conf, home):
     env = {"REM_LOCAL": "1", "REM_HOST": host,
            "REM_OS": {"darwin": "mac", "win32": "windows"}.get(sys.platform, "linux"),
            "REM_CWD": str(Path.cwd())}
+    if os.environ.get("REM_ROLE"):
+        env["REM_ROLE"] = os.environ["REM_ROLE"]
     try:
         top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
                              text=True, timeout=5).stdout.strip()
@@ -131,7 +133,8 @@ def dispatch(argv, conf, home):
             outbox.unlink()
         return not left
 
-    reading = next((a for a in argv if not a.startswith("-")), "") in READS
+    words = [a for a in argv if not a.startswith("-")]
+    reading = (words[:1] or [""])[0] in READS or (words[:1] == ["role"] and words[1:2] not in (["set"], ["drop"]))
     online = replay()
     r = remote(argv, env) if online else None
     if r is not None and r.returncode != 255:

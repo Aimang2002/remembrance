@@ -427,7 +427,7 @@ class Packaging(Base):
         con.close()
         self.assertIn("devbox-ssh", self.run_wp("index").stdout)
         con = sqlite3.connect(str(self.home / "profile.sqlite"))
-        self.assertEqual(con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "2")
+        self.assertEqual(con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "3")
         con.close()
 
 

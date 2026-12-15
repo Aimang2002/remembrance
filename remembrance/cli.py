@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import __version__
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # 学到的条目（agent 自己总结、用户没说过的）的把握。来历：见过一次多半只是那次的安排，
 # 见得越多越像习惯，但不经用户确认封顶 0.6，到不了“照做”；没人再提就按 60 天半衰淡出。
@@ -43,7 +43,10 @@ KINDS = {"fact": "事实", "rule": "规矩", "note": "背景"}
 FIELDS = ("key", "kind", "subject", "summary", "body", "why", "how", "applies",
           "status", "origin", "quote", "flag", "created", "updated")
 EDITABLE = ("kind", "subject", "summary", "body", "why", "how", "applies")
-DIMS = {"host": "机器", "project": "项目", "os": "系统"}
+DIMS = {"host": "机器", "project": "项目", "os": "系统", "role": "角色"}
+# 角色的判断条件：没有 role（角色不由角色推出），多一个 path（当前目录在它下面）
+MATCH_DIMS = {"host": "机器", "project": "项目", "os": "系统", "path": "目录"}
+ROLE_RE = re.compile(r"^[^\s,，=;；/\\]{1,40}$")
 GENERAL = "通用"
 
 SCHEMA = """
@@ -64,7 +67,12 @@ CREATE TABLE IF NOT EXISTS proposals (
   id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, at TEXT NOT NULL,
   by TEXT NOT NULL, reason TEXT NOT NULL, payload TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS roles (
+  name TEXT PRIMARY KEY, match TEXT NOT NULL DEFAULT '', is_default INTEGER NOT NULL DEFAULT 0,
+  quote TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL
+);
 """
+ROLE_FIELDS = ("name", "match", "is_default", "quote", "updated")
 
 KEY_RE = re.compile(r"^[0-9a-z一-鿿][0-9a-z一-鿿._-]{1,63}$")
 SECRET_RES = [re.compile(p, re.I) for p in (
@@ -92,21 +100,24 @@ def die(msg):
     sys.exit(2)
 
 
-def parse_applies(text):
-    """'host=mac project=a,b' -> {'host': ['mac'], 'project': ['a', 'b']}。空串表示哪里都适用。"""
+def parse_applies(text, dims=DIMS):
+    """'host=mac project=a,b' -> {'host': ['mac'], 'project': ['a', 'b']}。空串表示哪里都适用。
+
+    dims 换成 MATCH_DIMS 就是解析角色的判断条件。
+    """
     out = {}
     for part in re.split(r"[\s;；]+", (text or "").strip()):
         if not part:
             continue
         dim, sep, vals = part.partition("=")
         vals = [v.strip().lower() for v in vals.split(",") if v.strip()]
-        if dim not in DIMS or not sep or not vals:
+        if dim not in dims or not sep or not vals:
             raise ValueError(part)
         out[dim] = vals
     return out
 
 
-def context(args):
+def context(args, con=None):
     """当前环境：在哪台机器、哪个项目、什么系统。
 
     先后顺序：命令行参数（“我要去操作的那个环境”）> 另一台机器转来的调用方环境 > 脚本自己判断。
@@ -133,9 +144,59 @@ def context(args):
         except (OSError, subprocess.SubprocessError):
             pass
     osname = env.get("REM_OS") or {"darwin": "mac", "win32": "windows"}.get(sys.platform, "linux")
-    given = bool(getattr(args, "host", None) or getattr(args, "project", None))
-    return {"host": host.lower(), "project": [x.lower() for x in parts], "os": osname,
-            "label": "你指定的环境" if given else "当前环境"}
+    given = bool(getattr(args, "host", None) or getattr(args, "project", None) or getattr(args, "role", None))
+    ctx = {"host": host.lower(), "project": [x.lower() for x in parts], "os": osname,
+           "cwd": env.get("REM_CWD") or str(Path.cwd()), "role": "", "role_why": "", "role_clash": [],
+           "label": "你指定的环境" if given else "当前环境"}
+    if con is not None:
+        pick_role(con, args, ctx)
+    return ctx
+
+
+def norm_path(p):
+    return re.sub(r"[\\/]+", "/", p.strip().casefold()).rstrip("/") or "/"
+
+
+def role_hit(match, ctx):
+    """角色的判断条件对上了哪一项（如 'project=shop-web'）；都没对上返回空串。各维度之间是“或”。"""
+    for dim, vals in parse_applies(match, MATCH_DIMS).items():
+        for v in vals:
+            if dim == "path":
+                cwd, p = norm_path(ctx["cwd"]), norm_path(v)
+                ok = cwd == p or cwd.startswith(p.rstrip("/") + "/")
+            else:
+                ok = not mismatch({"applies": f"{dim}={v}"}, ctx)
+            if ok:
+                return f"{dim}={v}"
+    return ""
+
+
+def role_names(con):
+    return {r["name"].casefold(): r["name"] for r in con.execute("SELECT name FROM roles")}
+
+
+def pick_role(con, args, ctx):
+    """定当前角色：--role > REM_ROLE > 判断条件正好对上一个 > 默认角色 > 空。"""
+    rows = [dict(r) for r in con.execute("SELECT * FROM roles ORDER BY name")]
+    names = {r["name"].casefold(): r["name"] for r in rows}
+    given = getattr(args, "role", None) or os.environ.get("REM_ROLE")
+    if given:
+        if given.casefold() not in names:
+            die(f"没有这个角色：{given}。先用 rem role 看有哪些")
+        ctx["role"] = names[given.casefold()]
+        ctx["role_why"] = "你用 --role 指定" if getattr(args, "role", None) else "环境变量 REM_ROLE"
+        return
+    hits = [(r["name"], role_hit(r["match"], ctx)) for r in rows]
+    hits = [(n, w) for n, w in hits if w]
+    if len(hits) == 1:
+        ctx["role"], ctx["role_why"] = hits[0]
+    elif hits:
+        ctx["role_clash"] = [n for n, _ in hits]
+        ctx["role_why"] = "对上了不止一个：" + "、".join(ctx["role_clash"])
+    else:
+        default = [r["name"] for r in rows if r["is_default"]]
+        if default:
+            ctx["role"], ctx["role_why"] = default[0], "默认"
 
 
 def mismatch(e, ctx):
@@ -144,10 +205,28 @@ def mismatch(e, ctx):
     for dim, vals in parse_applies(e.get("applies", "")).items():
         if dim == "project":
             ok = any(part.startswith(v) for v in vals for part in ctx["project"])
+        elif dim == "role":
+            ok = bool(ctx.get("role")) and ctx["role"].casefold() in vals
         else:
             ok = ctx[dim] in vals
         n += not ok
     return n
+
+
+def other_role(e, ctx):
+    """这条是不是“别的角色下的做法”：只有角色这一项和当前对不上，机器、项目、系统都对得上。
+
+    这样的条目不藏起来：在一个角色里办事时，另一个角色的做法可以拿来参考，让 agent 看得出两边的区别；
+    只是不能照搬，冲突时以当前角色为准。
+    """
+    dims = parse_applies(e.get("applies", ""))
+    if "role" not in dims or not mismatch({"applies": "role=" + ",".join(dims["role"])}, ctx):
+        return False
+    rest = " ".join(f"{d}={','.join(v)}" for d, v in dims.items() if d != "role")
+    return not mismatch({"applies": rest}, ctx)
+
+
+REF_NOTE = "可以参考，不要直接照搬；和当前角色或通用的说法冲突时，以当前的为准"
 
 
 def problems(e, strict=True):
@@ -190,6 +269,7 @@ def init_schema(con):
         if "applies" not in [r[1] for r in con.execute("PRAGMA table_info(entries)")]:
             con.execute("ALTER TABLE entries ADD COLUMN applies TEXT NOT NULL DEFAULT ''")
     # 1 → 2：来源多了 learned，证据记在历史的 create/seen 行里；表结构不变，只升版本号
+    # 2 → 3：多了 roles 表（角色的定义），上面的 SCHEMA 已经建好
     if have != SCHEMA_VERSION:
         con.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)", (str(SCHEMA_VERSION),))
         con.commit()
@@ -218,11 +298,37 @@ def log(con, key, action, by, note="", before=None):
                  json.dumps(before, ensure_ascii=False, sort_keys=True) if before else ""))
 
 
+def check_roles(con, applies):
+    """适用环境里写的 role= 必须是已定义的角色。"""
+    try:
+        want = parse_applies(applies).get("role", [])
+    except ValueError:
+        return
+    names = role_names(con)
+    for v in want:
+        if v not in names:
+            die(f"没有这个角色：{v}。角色要先由用户定下来，用 rem role set 定义后再写")
+    if not want:
+        return
+    dims = parse_applies(applies)
+    for r in con.execute("SELECT name, match FROM roles"):
+        if r["name"].casefold() in want:
+            continue
+        for dim in ("project", "host"):
+            for v in dims.get(dim, []):
+                fake = {"host": v if dim == "host" else "", "project": [v] if dim == "project" else [], "os": "", "cwd": ""}
+                if role_hit(r["match"], fake):
+                    die(f"{dim}={v} 是“{r['name']}”角色的，和 role={','.join(want)} 对不上，这样写这条在哪都用不上。"
+                        "只针对某个角色的做法，适用环境只写 role=<名字> 就够了：他说的是那个角色，不是你现在待的地方")
+
+
 def put(con, e, by, origin, quote, note="", strict=True):
     """写入一条：键已存在就更新并把旧值记进历史。"""
     bad = problems(e, strict)
     if bad:
         die("；".join(bad))
+    if origin != "migrated":
+        check_roles(con, e.get("applies", ""))
     old = get(con, e["key"])
     t = now()
     row = {f: e.get(f, "") for f in EDITABLE}
@@ -350,8 +456,8 @@ def export(con):
     for f in ENTRY_DIR.glob("*.json"):
         if f.name not in keep:
             f.unlink()
-    for table in ("history", "proposals"):
-        rows = [dict(r) for r in con.execute(f"SELECT * FROM {table} ORDER BY id")]
+    for table, order in (("history", "id"), ("proposals", "id"), ("roles", "name")):
+        rows = [dict(r) for r in con.execute(f"SELECT * FROM {table} ORDER BY {order}")]
         (EXPORT / f"{table}.jsonl").write_text(
             "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in rows),
             encoding="utf-8")
@@ -364,7 +470,8 @@ def load_export(con):
                     % (",".join(FIELDS), ",".join("?" * len(FIELDS))),
                     [e.get(k, "") for k in FIELDS])
     for table, cols in (("history", ("id", "key", "at", "action", "by", "note", "before")),
-                        ("proposals", ("id", "key", "at", "by", "reason", "payload"))):
+                        ("proposals", ("id", "key", "at", "by", "reason", "payload")),
+                        ("roles", ROLE_FIELDS)):
         p = EXPORT / f"{table}.jsonl"
         if not p.exists():
             continue
@@ -393,6 +500,13 @@ def show(e, off=0, pending=False):
     lines.append("摘要：" + e["summary"])
     if e.get("applies"):
         lines.append("适用：" + e["applies"])
+        roles = parse_applies(e["applies"]).get("role") if not problems_applies(e["applies"]) else None
+        if roles and e.get("_ref"):
+            now = f"现在是“{e['_now']}”角色" if e.get("_now") else "现在的角色还没定下来"
+            lines.append(f"角色：这是“{'、'.join(roles)}”角色下的做法，{now}。{REF_NOTE}。"
+                         f"要替“{roles[0]}”办事、或者这件事碰到的是“{roles[0]}”的东西时，加 --role {roles[0]} 再查，按它办。")
+        elif roles:
+            lines.append(f"角色：这是“{'、'.join(roles)}”角色下的做法；和通用的说法不一样时，在这个角色下以它为准。")
     elif pending:
         lines.append("适用：哪里都适用（提议里没写适用环境）")
     lines += ["", e["body"].rstrip()]
@@ -412,16 +526,36 @@ def show(e, off=0, pending=False):
     print("\n".join(lines) + "\n")
 
 
+def problems_applies(text):
+    try:
+        parse_applies(text)
+        return False
+    except ValueError:
+        return True
+
+
+def role_line(ctx):
+    """index 和 role 第一行：当前角色是谁、凭什么。"""
+    if ctx["role"]:
+        return f"当前角色：{ctx['role']}（依据：{ctx['role_why']}）"
+    if ctx["role_clash"]:
+        return f"当前角色：定不下来，{' 和 '.join(ctx['role_clash'])} 都对得上。先问用户。"
+    return ("当前角色：还没归类。这个目录不属于任何已登记的角色；碰到账号、提交、汇报对象这类因身份而不同的事，"
+            "先问用户它算哪个角色，他答了用 role set 记下。")
+
+
 def ctx_line(ctx):
     return f"{ctx['label']}：机器 {ctx['host']}，系统 {ctx['os']}，目录 {'/'.join(ctx['project'][-2:]) or '-'}"
 
 
 def cmd_index(con, args):
-    ctx = context(args)
+    ctx = context(args, con)
+    has_roles = bool(role_names(con))
     rows = con.execute("SELECT * FROM entries WHERE status='active' ORDER BY subject, kind DESC, key").fetchall()
     rows, gone = usable(con, rows)
     pend = con.execute("SELECT COUNT(*) FROM proposals").fetchone()[0]
     fit = [r for r in rows if args.all or not mismatch(dict(r), ctx)]
+    refs = [r for r in rows if r not in fit and other_role(r, ctx)]
     flagged = sum(1 for r in fit if r["flag"])
     if not rows and not gone:
         print("办公画像还是空的。它靠平时积累，不用专门去填：")
@@ -433,6 +567,8 @@ def cmd_index(con, args):
         return
     print(f"办公画像：{ctx['label']}适用 {len(fit)} 条，{pend} 条待审（待审的不算数），{flagged} 条被标记 ⚑")
     print(ctx_line(ctx))
+    if has_roles:
+        print(role_line(ctx))
     print("下面只展开“通用”和当前项目的条目；其余主体只列键名，用到时 recall <主体> 读整张卡。")
     print("搜索：recall <关键词>。画像里没有的去问用户，不要猜。\n")
     groups = {}
@@ -450,8 +586,24 @@ def cmd_index(con, args):
         mark += (" ⚑" if r["flag"] else "") + (" ◇" if r["origin"] == "verified" else "")
         return f"- [{KINDS[r['kind']]}] {r['key']} — {r['summary']}{mark}" + (f"  〔{r['applies']}〕" if r["applies"] else "")
 
+    def role_section():
+        if ctx["role"]:
+            mine = [r for r in fit if ctx["role"].casefold() in parse_applies(r["applies"]).get("role", [])
+                    and not mismatch(r, ctx)]
+            if mine:
+                print(f"## 当前角色：{ctx['role']}（{len(mine)}）")
+                print("\n".join(line(r) for r in mine) + "\n")
+        if refs:
+            print(f"## {'别的角色' if ctx['role'] else '各角色'}下的做法（参考，{len(refs)}）")
+            print(f"{REF_NOTE}。读整条用 recall --key <键>。")
+            print("\n".join(line(r) for r in refs) + "\n")
+
+    pending_role = (bool(ctx["role"]) or bool(refs)) and not args.subject
     for subject in sorted(groups, key=lambda s: (s != GENERAL, s)):
         items = groups[subject]
+        if pending_role and subject != GENERAL:
+            role_section()
+            pending_role = False
         if args.subject and args.subject.casefold() != subject.casefold():
             continue
         crowded = "，条目多，该整理了" if len(items) > 15 else ""
@@ -467,7 +619,9 @@ def cmd_index(con, args):
                 print("  只适用于当前项目的：")
                 print("\n".join("  " + line(r) for r in bound))
             print()
-    hidden = [r for r in rows if r not in fit]
+    if pending_role:
+        role_section()
+    hidden = [r for r in rows if r not in fit and r not in refs]
     if hidden:
         envs = {}
         for r in hidden:
@@ -497,10 +651,12 @@ def search(rows, terms):
 
 
 def cmd_recall(con, args):
-    ctx = context(args)
+    ctx = context(args, con)
     rows, _ = usable(con, con.execute("SELECT * FROM entries WHERE status='active' ORDER BY kind DESC, key"))
     for e in rows:
         e["_off"] = mismatch(e, ctx)
+        if e["_off"] and other_role(e, ctx):
+            e.update(_off=0, _ref=True, _now=ctx["role"])
     fit = [e for e in rows if not e["_off"]]
     other = [e for e in rows if e["_off"]]
     near = False
@@ -542,7 +698,7 @@ def cmd_recall(con, args):
         if not e["_off"]:
             continue
         flags = [f"--{dim} {vals[0]}" for dim, vals in parse_applies(e["applies"]).items()
-                 if dim in ("host", "project") and mismatch({"applies": f"{dim}={','.join(vals)}"}, ctx)]
+                 if dim in ("host", "project", "role") and mismatch({"applies": f"{dim}={','.join(vals)}"}, ctx)]
         what = f"--key {e['key']}" if args.key else " ".join(shlex.quote(t) for t in args.terms)
         line = f"recall {what} {' '.join(flags)}"
         if flags and line not in hints:
@@ -561,7 +717,7 @@ def cmd_recall(con, args):
             print(f"另有 {len(rest)} 条也对得上，但是为别的环境记的，这里只列名字：")
             for e in rest[:5]:
                 print(f"  - {e['key']} 〔{e['applies']}〕 — {e['summary']}")
-            print("  要去那个环境操作时，用 --host / --project 指明再查。")
+            print("  要去那个环境操作时，用 --host / --project" + (" / --role" if role_names(con) else "") + " 指明再查。")
 
 
 def evidence(con, key):
@@ -704,6 +860,7 @@ def cmd_propose(con, args):
     bad = problems(e)
     if bad:
         die("；".join(bad))
+    check_roles(con, e["applies"])
     if args.merge:
         keys = [k.strip() for k in args.merge.split(",") if k.strip()]
         for k in keys:
@@ -826,6 +983,7 @@ def cmd_scope(con, args):
         parse_applies(args.applies)
     except ValueError as bad:
         die(f"适用环境写法不对（{bad}）")
+    check_roles(con, args.applies)
     con.execute("UPDATE entries SET applies=?, updated=? WHERE key=?", (args.applies.strip(), now(), args.key))
     log(con, args.key, "scope", args.by, args.applies or "（哪里都适用）", old)
     finish(con, f"已改适用环境：{args.key} → {args.applies or '哪里都适用'}")
@@ -913,6 +1071,84 @@ def cmd_retire(con, args):
     finish(con, f"已停用：{args.key}（历史保留）")
 
 
+# ---------- 角色 ----------
+
+def role_entries(con, name):
+    """挂在这个角色上的条目（还在用的）。"""
+    rows = con.execute("SELECT key, applies FROM entries WHERE status='active' AND applies LIKE '%role=%'")
+    return [r["key"] for r in rows
+            if not problems_applies(r["applies"]) and name.casefold() in parse_applies(r["applies"]).get("role", [])]
+
+
+def match_text(m):
+    return " ".join(f"{dim}={','.join(vals)}" for dim, vals in m.items())
+
+
+def cmd_role(con, args):
+    if args.action and not (args.name and args.by):
+        die(f"role {args.action} 要写角色名，并用 --by 写明哪个 agent 在写")
+    if args.action == "set":
+        return cmd_role_set(con, args)
+    if args.action == "drop":
+        return cmd_role_drop(con, args)
+    rows = con.execute("SELECT * FROM roles ORDER BY name").fetchall()
+    if not rows:
+        print("还没有定义角色。用户说了某类目录或项目算哪个身份时，用 "
+              "rem role set <名字> --when 'project=…' --quote '用户原话' --by <agent> 定义。")
+        return
+    print(role_line(context(args, con)))
+    for r in rows:
+        mark = "，默认" if r["is_default"] else ""
+        print(f"- {r['name']}：{r['match'] or '（没有判断条件）'}{mark}｜旁支 {len(role_entries(con, r['name']))} 条")
+
+
+def cmd_role_set(con, args):
+    name = args.name
+    if not name or not ROLE_RE.match(name):
+        die("角色名要写成一个词，不带空格、逗号、等号和斜杠，不超过 40 个字符")
+    if not (args.quote or "").strip():
+        die("角色怎么分只有用户说了算：role set 必须用 --quote 附上用户原话")
+    try:
+        when = parse_applies(args.when, MATCH_DIMS) if args.when is not None else None
+        add = parse_applies(args.add, MATCH_DIMS) if args.add else {}
+    except ValueError as bad:
+        die(f"判断条件写法不对（{bad}）。写成 host=机器名 project=项目名 os=linux|mac|windows path=/目录，多个值用逗号")
+    names = role_names(con)
+    name = names.get(name.casefold(), name)
+    old = con.execute("SELECT * FROM roles WHERE name=?", (name,)).fetchone()
+    old = dict(old) if old else None
+    if old and old["match"] and when is not None and match_text(when) != old["match"] and not args.replace:
+        die(f"角色“{name}”已经有判断条件：{old['match']}。往里加一个项目或目录用 --add，原来的会留着；"
+            "确实要整个换掉，再加 --replace")
+    match = when if when is not None else parse_applies(old["match"], MATCH_DIMS) if old else {}
+    for dim, vals in add.items():
+        match[dim] = list(dict.fromkeys(match.get(dim, []) + vals))
+    is_default = 1 if args.default else (old["is_default"] if old else 0)
+    if args.default:
+        con.execute("UPDATE roles SET is_default=0, updated=? WHERE name<>? AND is_default=1", (now(), name))
+    con.execute("INSERT OR REPLACE INTO roles(%s) VALUES(?,?,?,?,?)" % ",".join(ROLE_FIELDS),
+                (name, match_text(match), is_default, args.quote, now()))
+    log(con, "role:" + name, "role-set", args.by, args.quote, old)
+    finish(con, f"已设定角色：{name}（判断条件：{match_text(match) or '无'}"
+                + ("，默认角色" if is_default else "") + "）")
+
+
+def cmd_role_drop(con, args):
+    if not (args.quote or "").strip():
+        die("role drop 必须用 --quote 附上用户原话")
+    name = role_names(con).get(args.name.casefold())
+    if not name:
+        die(f"没有这个角色：{args.name}")
+    keys = role_entries(con, name)
+    if keys:
+        die(f"还有 {len(keys)} 条挂在角色“{name}”上：{'、'.join(keys)}。"
+            "先用 scope 改它们的适用环境，或者停用，再删角色")
+    old = dict(con.execute("SELECT * FROM roles WHERE name=?", (name,)).fetchone())
+    con.execute("DELETE FROM roles WHERE name=?", (name,))
+    log(con, "role:" + name, "role-drop", args.by, args.quote, old)
+    finish(con, f"已删除角色：{name}")
+
+
 def cmd_export(con, args):
     export(con)
     print(f"已备份到 {EXPORT}。")
@@ -976,12 +1212,26 @@ def build_parser():
     p.add_argument("--full", action="store_true", help="每个主体都展开成一行一条")
     p.add_argument("--host", help="要去操作的机器（默认是脚本所在的这台）")
     p.add_argument("--project", help="要去操作的项目（默认从当前目录判断）")
+    p.add_argument("--role", help="要以哪个角色操作（默认从当前环境判断）")
     p = sub.add_parser("recall", help="读一个主体的整张卡，或按关键词搜索；先取当前环境适用的")
     p.add_argument("terms", nargs="*")
     p.add_argument("--key")
     p.add_argument("--limit", type=int, default=8)
     p.add_argument("--host")
     p.add_argument("--project")
+    p.add_argument("--role")
+    p = sub.add_parser("role", help="看当前是哪个角色、有哪些角色；role set / role drop 改角色定义（要用户原话）")
+    p.add_argument("action", nargs="?", choices=["set", "drop"])
+    p.add_argument("name", nargs="?")
+    p.add_argument("--when", help="判断条件，例如 'project=shop-web path=/srv/work'；角色已有条件时要加 --replace 才会整个换掉")
+    p.add_argument("--add", help="把这些值并进已有的判断条件（原来的留着）")
+    p.add_argument("--replace", action="store_true", help="和 --when 一起用：确认要把已有的判断条件整个换掉")
+    p.add_argument("--default", action="store_true", help="设为默认角色（取消别的角色的默认）")
+    p.add_argument("--quote", help="用户原话与日期（set / drop 必填）")
+    p.add_argument("--by", help="哪个 agent 在写（set / drop 必填）")
+    p.add_argument("--host")
+    p.add_argument("--project")
+    p.add_argument("--role")
     p = sub.add_parser("history", help="看一条的修改历史")
     p.add_argument("key")
     sub.add_parser("pending", help="列出待审的提议")
