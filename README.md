@@ -71,8 +71,6 @@ Claude Code：
 - [从 Claude Code 导入记忆](docs/import.md)：预览、写入、类型对应、主体和会跳过或拒绝的情况。
 - [常见问题](docs/faq.md)：空画像、退回、自己运行命令、加自己的纪律、密钥、数据去向、退出码。
 
-[更新记录](CHANGELOG.md)记还没发布的改动。
-
 ## 开发
 
 ```bash
