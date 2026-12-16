@@ -1,10 +1,14 @@
+<div align="center">
+
 # Remembrance
+
+**为 AI 智能体提供可共享、可追溯的个人工作画像，让每一个智能体都按你的方式协作。**
 
 [![test](https://github.com/Aimang2002/remembrance/actions/workflows/test.yml/badge.svg)](https://github.com/Aimang2002/remembrance/actions/workflows/test.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 
-为 AI 智能体提供可共享、可追溯的个人工作画像，让每一个智能体都按你的方式协作。
+</div>
 
 Remembrance 把你的工作方式、环境信息和协作约定沉淀为一份结构化的画像，供 Claude Code、Codex 等智能体共同使用。智能体通过统一的命令行接口 `rem` 按需读取、即时更新，并遵循同一套协作纪律，从而在不同会话、不同机器、不同智能体之间保持一致的协作体验。
 
