@@ -43,17 +43,19 @@ rem setup --print --hook
 
 ## 读 AGENTS.md 的 agent
 
-用这条打印指令片段：
+把 `<路径>` 换成那个 agent 每次都会读的指令文件，例如它的 `AGENTS.md`：
 
 ```bash
-rem setup --agent generic
+rem setup --agent generic --file <路径>
 ```
 
-片段包含使用 `rules`、`index`、`recall`、`save`、`learn` 的要求。把它放进那个 agent 每次都会读的指令文件，例如它的 `AGENTS.md`。命令本身只打印，不改那个文件。写进去后，下一次会话生效。
+写进去的那一段包含使用 `rules`、`index`、`recall`、`save`、`learn` 的要求，带起止标记，文件里别的内容不动。下一次会话生效。不加 `--file` 时只打印这一段，不改文件。细节见[安装与卸载](install.md)。
+
+也可以让那个 agent 自己装：把[给 agent 的安装说明](agent-install.md)的链接交给它。
 
 ## 其他 agent
 
-用上面那段 generic 片段。把它放进那个 agent 每次都会读的说明或系统提示，并确保它能运行 shell 命令、能调用 `rem`（多台机器时按[多台机器共用一份数据](multi-machine.md)配好 `remote`）。没有这些条件的 agent 用不了。
+用上面那段 generic 片段（不加 `--file` 打印出来）。把它放进那个 agent 每次都会读的说明或系统提示，并确保它能运行 shell 命令、能调用 `rem`（多台机器时按[多台机器共用一份数据](multi-machine.md)配好 `remote`）。没有这些条件的 agent 用不了。
 
 接入时让它知道三件事：入口是 `rem`；第一次先运行 `rem rules`，照它做；每次开工先运行 `rem index`。
 

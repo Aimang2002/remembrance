@@ -1326,6 +1326,7 @@ def build_parser():
     p = sub.add_parser("setup", help="接入 agent：装好技能说明和指令（见 README）")
     p.add_argument("--agent", choices=["claude-code", "generic"], default="claude-code")
     p.add_argument("--print", action="store_true", dest="show", help="只打印要写的内容，不动任何文件")
+    p.add_argument("--file", help="和 --agent generic 一起用：把指令写进这个文件并记住位置（那个 agent 每次都会读的指令文件）")
     p.add_argument("--hook", action="store_true",
                    help="可选：再装一个会话启动钩子，每次开会话自动把目录给 agent 看（会改 Claude Code 的设置文件）")
     p = sub.add_parser("uninstall", help="撤掉 setup 装的东西；数据不动")

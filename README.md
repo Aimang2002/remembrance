@@ -90,6 +90,18 @@ agent 开工时运行 `rem index`，拿到一份很短的目录。当前项目�
 
 ## 安装
 
+### 让 agent 帮你装
+
+把下面这句话交给你的 agent（Claude Code、Codex 等能运行命令的都行）：
+
+```text
+请阅读 https://github.com/Aimang2002/remembrance/blob/main/docs/agent-install.md ，按里面的步骤为我安装并接入 Remembrance。
+```
+
+它会装好程序、把自己接上去、读一遍协作纪律并自检。改任何文件前会先给你看要改什么。那份说明写了它会做的每一步：[给 agent 的安装说明](docs/agent-install.md)。
+
+### 手动安装
+
 从仓库直接用：
 
 ```bash
@@ -112,10 +124,10 @@ Claude Code：
 ./rem setup
 ```
 
-其他 agent：
+其他 agent，把 `<路径>` 换成它每次都会读的指令文件：
 
 ```bash
-./rem setup --agent generic
+./rem setup --agent generic --file <路径>
 ```
 
 后一条会打印一段指令，把它放进那个 agent 每次都会读的文件里（例如它的 `AGENTS.md`）。新开的会话生效。
@@ -171,6 +183,7 @@ agent 会当场记下，并用一句话告诉你记了什么。平时不用说�
 
 ## 文档
 
+- [给 agent 的安装说明](docs/agent-install.md)：交给 agent，让它自己装好并接入。
 - [安装与卸载](docs/install.md)：从仓库直接用、pip/pipx 安装，接入和卸掉，`rem doctor` 自检，确认 agent 在用，数据目录。
 - [基本概念](docs/concepts.md)：条目的类型、主体、“通用”和当前项目、适用环境、来源、把握和淡出、标记、历史、退回、合并和待审区。
 - [接入 agent](docs/agents.md)：Claude Code、读 `AGENTS.md` 的 agent 和其他 agent；agent 实际怎么读写和完整命令示例。

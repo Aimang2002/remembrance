@@ -204,13 +204,46 @@ def hook_installed(claude):
     return False
 
 
-def check_claude(report):
+def check_agents(report, home):
+    """--agent generic --file 登记过的指令文件：还在不在、那一段是不是最新的。"""
+    targets = install.registered(home)
+    if not targets:
+        report.skip("没有登记别的 agent 的指令文件（可选）：rem setup --agent generic --file <路径>")
+        return
+    expected = install.render("agents-snippet.md", install.command()[0]).strip()
+    for target in targets:
+        fix = f"rem setup --agent generic --file {target}（不再用这个 agent 了就运行 rem uninstall 后重新接入要用的）"
+        if not target.exists():
+            report.problem(f"登记过的指令文件不见了：{target}", fix)
+            continue
+        try:
+            block = extract_block(target.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError) as exc:
+            report.problem(f"登记过的指令文件读不了（{target}）：{exc}", "检查文件权限")
+            continue
+        if block is None:
+            report.problem(f"指令文件里没有接入的那一段：{target}", fix)
+        elif block == expected:
+            report.good(f"指令文件里的接入段是最新的（{target}）")
+        else:
+            report.problem(f"指令文件里接入的那一段过期了：{target}", fix)
+
+
+def check_claude(report, home):
     claude = install.claude_dir()
     if not claude.is_dir():
         report.skip("没有发现 Claude Code")
         return
     rem = install.command()[0]
     skill = claude / "skills" / "remembrance" / "SKILL.md"
+    memo_has = False
+    try:
+        memo_has = install.BEGIN in (claude / "CLAUDE.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        pass
+    if install.registered(home) and not skill.exists() and not memo_has:
+        report.skip("Claude Code 没有接入（可选，已接入别的 agent）：rem setup")
+        return
     if not skill.exists():
         report.problem(f"Claude Code 的 Skill 没装：{skill}", "rem setup")
     else:
@@ -272,7 +305,8 @@ def run(args, home):
         guard(report, "本机只读副本", lambda: check_mirror(report, home))
         guard(report, "暂存写入", lambda: check_outbox(report, home))
     guard(report, "命令", lambda: check_command(report))
-    guard(report, "Claude Code", lambda: check_claude(report))
+    guard(report, "Claude Code", lambda: check_claude(report, home))
+    guard(report, "别的 agent", lambda: check_agents(report, home))
     print()
     print(f"总结：{report.ok} 项正常，{report.bad} 项有问题。")
     if report.bad:
