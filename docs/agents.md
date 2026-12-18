@@ -15,7 +15,7 @@ rem setup
 它主要装两样东西：
 
 - `~/.claude/skills/remembrance/SKILL.md`：Skill 说明。告诉 Claude，第一次写入前先读 `rem rules`，开工跑 `rem index`，碰到主体先 `recall`，用户说的当场用 `save` 记下，从用户做法里学到的经验用 `learn`，读到“把握：不足”的条目先问用户。
-- `~/.claude/CLAUDE.md` 里一段带标记的指令：每个会话都读。它规定写入走画像、不往 Claude Code 自带的记忆里写新内容、连不上数据机器时要说明。旧记忆可以读，和画像不一致时以画像为准。
+- `~/.claude/CLAUDE.md` 里一段带标记的指令：每个会话都读。它规定该记的画像里要有一份、连不上数据机器时要说明。Claude Code 自带的记忆可以照常用，和画像不一致时以画像为准。
 
 它还会在需要时建立 `rem` 链接，并创建数据目录。`CLAUDE.md` 里别的内容不动。先看它要写什么：
 
